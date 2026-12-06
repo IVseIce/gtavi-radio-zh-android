@@ -1,15 +1,17 @@
 package com.gtaviradio.subtitles.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,13 +34,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,7 +56,10 @@ import androidx.compose.ui.unit.sp
 import com.gtaviradio.subtitles.audio.EngineState
 import com.gtaviradio.subtitles.audio.SubtitleUiState
 import com.gtaviradio.subtitles.data.LanguageMode
+import com.gtaviradio.subtitles.data.SubtitleCue
 import com.gtaviradio.subtitles.data.SubtitleSettings
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @Composable
 fun SubtitleScreen(
@@ -54,49 +69,55 @@ fun SubtitleScreen(
     onRequestMicPermission: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    // Auto-fade HUD controls after 3.5s of inactivity for OLED burn-in protection
+    var hudVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(interactionTick) {
+        hudVisible = true
+        delay(3500L)
+        hudVisible = false
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF07090D))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+            .background(Color.Black) // Pure OLED black
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    interactionTick++
+                }
+            }
     ) {
         val screenHeight = maxHeight
+        val listState = rememberLazyListState()
+        var userTouchedScroll by remember { mutableStateOf(false) }
 
-        // Top-left status pill + top-right settings button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 16.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (settings.showStatusPill) {
-                StatusPill(uiState = uiState)
-            } else {
-                Spacer(Modifier.width(1.dp))
-            }
-
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "字幕设置",
-                    tint = Color.White.copy(alpha = 0.78f)
-                )
+        LaunchedEffect(listState.isScrollInProgress) {
+            if (listState.isScrollInProgress) {
+                userTouchedScroll = true
+                interactionTick++
+            } else if (userTouchedScroll) {
+                // Wait 1 second after finger release, then return to current subtitle
+                delay(1000L)
+                userTouchedScroll = false
+                val target = uiState.activeCueIndex.coerceAtLeast(0)
+                if (target < uiState.cues.size) {
+                    listState.animateScrollToItem(target)
+                }
             }
         }
 
-        // Permission prompt if microphone is not yet granted
+        LaunchedEffect(uiState.trackN, uiState.activeCueIndex) {
+            if (!userTouchedScroll && uiState.cues.isNotEmpty()) {
+                val target = uiState.activeCueIndex.coerceAtLeast(0)
+                if (target < uiState.cues.size) {
+                    listState.animateScrollToItem(target)
+                }
+            }
+        }
+
+        // Centered lyrics-style scrolling subtitles
         if (!hasMicPermission) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
@@ -122,79 +143,154 @@ fun SubtitleScreen(
                     Text("授予麦克风权限", color = Color.White)
                 }
             }
-        }
-
-        // Positioned subtitle overlay
-        val showZh = settings.languageMode == LanguageMode.BILINGUAL || settings.languageMode == LanguageMode.ZH_ONLY
-        val showEn = settings.languageMode == LanguageMode.BILINGUAL || settings.languageMode == LanguageMode.EN_ONLY
-        val zhLine = if (showZh) uiState.zhText else ""
-        val enLine = if (showEn) uiState.srcText else ""
-        val hasSubtitle = zhLine.isNotBlank() || enLine.isNotBlank()
-
-        val topOffset = (screenHeight * settings.verticalPosition).coerceIn(48.dp, screenHeight - 64.dp)
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = topOffset - 60.dp, start = settings.horizontalMarginDp.dp, end = settings.horizontalMarginDp.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            AnimatedVisibility(
-                visible = hasSubtitle,
-                enter = fadeIn(),
-                exit = fadeOut()
+        } else if (uiState.cues.isNotEmpty()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = settings.horizontalMarginDp.dp),
+                contentPadding = PaddingValues(vertical = screenHeight * 0.40f),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val textColor = Color(settings.textColorArgb)
-                val shadow = if (settings.strokeEnabled) {
-                    Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 6f)
-                } else null
-
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = settings.bgOpacity))
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (uiState.speaker.isNotBlank()) {
-                        Text(
-                            text = uiState.speaker,
-                            color = Color(0xFFFF85B3),
-                            fontSize = (settings.fontSizeSp * 0.62f).sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(2.dp))
-                    }
-                    if (zhLine.isNotBlank()) {
-                        Text(
-                            text = zhLine,
-                            style = TextStyle(
-                                color = textColor,
-                                fontSize = settings.fontSizeSp.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = shadow,
-                                lineHeight = (settings.fontSizeSp * 1.28f).sp
-                            ),
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    if (enLine.isNotBlank()) {
-                        if (zhLine.isNotBlank()) Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = enLine,
-                            style = TextStyle(
-                                color = textColor.copy(alpha = if (zhLine.isNotBlank()) 0.82f else 1.0f),
-                                fontSize = (if (zhLine.isNotBlank()) settings.fontSizeSp * 0.72f else settings.fontSizeSp).sp,
-                                fontWeight = FontWeight.Normal,
-                                shadow = shadow,
-                                lineHeight = (settings.fontSizeSp * 0.95f).sp
-                            ),
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                itemsIndexed(
+                    items = uiState.cues,
+                    key = { idx, cue -> "${uiState.trackN}_${idx}_${cue.startSec}" }
+                ) { index, cue ->
+                    val distance = if (uiState.activeCueIndex >= 0) abs(index - uiState.activeCueIndex) else index + 1
+                    val isActive = index == uiState.activeCueIndex
+                    LyricCueItem(
+                        cue = cue,
+                        isActive = isActive,
+                        distance = distance,
+                        settings = settings
+                    )
                 }
             }
+        } else {
+            // Subtle centered status when searching / lost (low alpha for OLED)
+            Text(
+                text = uiState.statusMessage,
+                color = Color.White.copy(alpha = 0.28f),
+                fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Auto-fading HUD (status pill + settings button)
+        AnimatedVisibility(
+            visible = hudVisible || !hasMicPermission,
+            enter = fadeIn(tween(250)),
+            exit = fadeOut(tween(600)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (settings.showStatusPill) {
+                    StatusPill(uiState = uiState)
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+
+                IconButton(
+                    onClick = {
+                        interactionTick++
+                        onOpenSettings()
+                    },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "字幕设置",
+                        tint = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricCueItem(
+    cue: SubtitleCue,
+    isActive: Boolean,
+    distance: Int,
+    settings: SubtitleSettings
+) {
+    val showZh = settings.languageMode == LanguageMode.BILINGUAL || settings.languageMode == LanguageMode.ZH_ONLY
+    val showEn = settings.languageMode == LanguageMode.BILINGUAL || settings.languageMode == LanguageMode.EN_ONLY
+    val zhLine = if (showZh) cue.zhText else ""
+    val enLine = if (showEn) cue.srcText else ""
+    if (zhLine.isBlank() && enLine.isBlank()) return
+
+    val targetAlpha = when {
+        isActive -> 1.0f
+        distance == 1 -> 0.42f
+        distance == 2 -> 0.22f
+        else -> 0.12f
+    }
+    val animAlpha by animateFloatAsState(targetValue = targetAlpha, animationSpec = tween(220), label = "cueAlpha")
+    val scale = if (isActive) 1.08f else 0.78f
+    val baseColor = Color(settings.textColorArgb)
+    val shadow = if (isActive && settings.strokeEnabled) {
+        Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 6f)
+    } else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(animAlpha)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActive && settings.bgOpacity > 0.01f) Color(0xFF121212).copy(alpha = settings.bgOpacity * 0.5f) else Color.Transparent)
+            .padding(horizontal = 20.dp, vertical = if (isActive) 10.dp else 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (isActive && cue.speaker.isNotBlank()) {
+            Text(
+                text = cue.speaker,
+                color = Color(0xFFFF85B3),
+                fontSize = (settings.fontSizeSp * 0.58f).sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(2.dp))
+        }
+        if (zhLine.isNotBlank()) {
+            Text(
+                text = zhLine,
+                style = TextStyle(
+                    color = baseColor,
+                    fontSize = (settings.fontSizeSp * scale).sp,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                    shadow = shadow,
+                    lineHeight = (settings.fontSizeSp * scale * 1.28f).sp
+                ),
+                textAlign = TextAlign.Center
+            )
+        }
+        if (enLine.isNotBlank()) {
+            if (zhLine.isNotBlank()) Spacer(Modifier.height(4.dp))
+            Text(
+                text = enLine,
+                style = TextStyle(
+                    color = baseColor.copy(alpha = if (zhLine.isNotBlank()) 0.80f else 1.0f),
+                    fontSize = ((if (zhLine.isNotBlank()) settings.fontSizeSp * 0.72f else settings.fontSizeSp) * scale).sp,
+                    fontWeight = if (isActive && zhLine.isBlank()) FontWeight.Bold else FontWeight.Normal,
+                    shadow = shadow,
+                    lineHeight = (settings.fontSizeSp * scale * 0.96f).sp
+                ),
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -211,7 +307,7 @@ private fun StatusPill(uiState: SubtitleUiState) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(Color.White.copy(alpha = 0.10f))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

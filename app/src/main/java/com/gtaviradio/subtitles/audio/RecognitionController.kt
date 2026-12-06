@@ -8,6 +8,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.gtaviradio.subtitles.data.ResourcePackInfo
+import com.gtaviradio.subtitles.data.SubtitleCue
 import com.gtaviradio.subtitles.data.SubtitleRepository
 import com.gtaviradio.subtitles.data.SubtitleSettings
 import com.gtaviradio.subtitles.engine.NativeEngine
@@ -30,6 +31,9 @@ data class SubtitleUiState(
     val statusMessage: String = "正在初始化...",
     val stationName: String = "",
     val trackTitle: String = "",
+    val trackN: Int = 0,
+    val cues: List<SubtitleCue> = emptyList(),
+    val activeCueIndex: Int = -1,
     val zhText: String = "",
     val srcText: String = "",
     val speaker: String = "",
@@ -233,7 +237,9 @@ class RecognitionController {
             val nowSec = SystemClock.elapsedRealtime() / 1000.0
             val interpPos = posSec + (nowSec - stampSec) + (settings.syncOffsetMs / 1000.0)
             val track = repo.getTrack(trackN)
-            val cue = repo.findCue(trackN, interpPos)
+            val cues = repo.getTrackCues(trackN)
+            val activeIdx = repo.findActiveCueIndex(cues, interpPos)
+            val cue = if (activeIdx >= 0 && interpPos < cues[activeIdx].endSec) cues[activeIdx] else null
             val station = when {
                 track == null -> ""
                 track.stationZh.isNotEmpty() && track.stationEn.isNotEmpty() ->
@@ -247,6 +253,9 @@ class RecognitionController {
                 statusMessage = station.ifEmpty { "已锁定电台" },
                 stationName = station,
                 trackTitle = track?.title ?: "",
+                trackN = trackN,
+                cues = cues,
+                activeCueIndex = activeIdx,
                 zhText = cue?.zhText ?: "",
                 srcText = cue?.srcText ?: "",
                 speaker = cue?.speaker ?: "",
@@ -263,6 +272,9 @@ class RecognitionController {
                 statusMessage = st.label,
                 stationName = "",
                 trackTitle = "",
+                trackN = 0,
+                cues = emptyList(),
+                activeCueIndex = -1,
                 zhText = "",
                 srcText = "",
                 speaker = "",

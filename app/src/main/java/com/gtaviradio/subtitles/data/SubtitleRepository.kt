@@ -58,14 +58,16 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
     }
 
     @Synchronized
-    fun findCue(n: Int, posSec: Double): SubtitleCue? {
-        if (n <= 0) return null
+    fun getTrackCues(n: Int): List<SubtitleCue> {
+        if (n <= 0) return emptyList()
         if (n != cachedTrackN) {
             loadTrackAndCues(n)
         }
-        val cues = cachedCues
-        if (cues.isEmpty()) return null
-        // Binary search for last cue with startSec <= posSec
+        return cachedCues
+    }
+
+    fun findActiveCueIndex(cues: List<SubtitleCue>, posSec: Double): Int {
+        if (cues.isEmpty()) return -1
         var lo = 0
         var hi = cues.size - 1
         var candidate = -1
@@ -78,10 +80,14 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
                 hi = mid - 1
             }
         }
-        if (candidate >= 0) {
-            val cue = cues[candidate]
-            if (posSec < cue.endSec) return cue
-        }
+        return candidate
+    }
+
+    @Synchronized
+    fun findCue(n: Int, posSec: Double): SubtitleCue? {
+        val cues = getTrackCues(n)
+        val idx = findActiveCueIndex(cues, posSec)
+        if (idx >= 0 && posSec < cues[idx].endSec) return cues[idx]
         return null
     }
 
