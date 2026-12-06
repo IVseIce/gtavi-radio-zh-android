@@ -19,7 +19,8 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# External police pack outputs & binary index/database files
+# External resource packs & binary index/database files
+resources/
 dist/
 *.bin
 *.sqlite
