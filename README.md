@@ -39,6 +39,22 @@
 
 ---
 
+## 📥 下载与使用引导 (Releases)
+
+本项目的 **[Releases 页面](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases)** 分为 **APK 安装包** 与 **资源包** 两个独立发布版本，请按需下载：
+
+### 1. 普通玩家（直接装手机使用）
+- **基础使用（电台 / 音乐 / NPC 对话）**：
+  - 只需下载 **`APK` Release** 中的 `app-release.apk` 安装即可，**已内置全部基础库，开箱即用**，无需下载 `base_packs.zip`。
+- **想要警用电台 (`police`)**：
+  - 只需再从 **`资源包` Release** 中单独下载 **`police_pack.zip`**（约 2 GB）拷入手机；
+  - 打开 App 右上角 **设置 → 外部扩展包 · 警用电台**，点击 **「选择 police_pack.zip 导入」** 即可。
+
+### 2. 二次开发者（克隆源码编译）
+- 需要从 **`资源包` Release** 下载 **`base_packs.zip`**（编译 APK 必需，若也要测试警用电台请把 `police_pack.zip` 也一并下载）。
+
+---
+
 ## 🚀 二次开发与快速构建教程
 
 > 完整的 C++20 引擎架构、二进制格式（`GSFPIDX1` / `WVT1` / `SPF1`）、JNI 协议及调试踩坑记录，请直接查阅 **[开发技术文档 DEV_GUIDE.md](DEV_GUIDE.md)**（专为开发者与 AI 助手编写）。

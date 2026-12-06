@@ -261,9 +261,10 @@ def build_zip(pack_dir: Path, zip_path: Path):
         "spectral.entries.bin",
         "spectral.packets.bin",
     ]
-    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
         for name in files:
-            zf.write(pack_dir / name, arcname=name)
+            comp = zipfile.ZIP_STORED if name.endswith(".packets.bin") else zipfile.ZIP_DEFLATED
+            zf.write(pack_dir / name, arcname=name, compress_type=comp)
     tmp_zip.replace(zip_path)
     print(f"Done: {zip_path} ({zip_path.stat().st_size / 1024 / 1024:.1f} MiB) in {time.perf_counter() - t0:.1f}s")
 
