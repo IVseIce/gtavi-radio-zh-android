@@ -50,7 +50,7 @@ struct MatchConfig {
     double margin = 1.55;
     uint32_t max_postings = 240;
     double fresh = 0.6;
-    int track_votes = 3;
+    int track_votes = 2;
     double track_error = 0.24;
     double jump = 0.65;
 };

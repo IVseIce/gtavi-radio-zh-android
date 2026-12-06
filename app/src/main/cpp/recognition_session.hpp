@@ -65,6 +65,7 @@ private:
     std::vector<float> pop_buf_;
     std::vector<float> resampled_buf_;
     std::vector<float> window_buf_;
+    std::vector<float> clean_buf_;
     size_t window_len_ = 0;
 
     double compute_tail_db() const noexcept;

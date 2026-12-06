@@ -22,6 +22,7 @@ RecognitionSession::RecognitionSession(std::shared_ptr<FpIndex> index, int input
     pop_buf_.resize(8192);
     resampled_buf_.resize(8192);
     window_buf_.resize(kWindowSamples, 0.0f);
+    clean_buf_.resize(kWindowSamples, 0.0f);
 }
 
 void RecognitionSession::configure(double silence_db, int min_votes, double margin, double mic_gain) {
@@ -128,11 +129,39 @@ StepSnapshot RecognitionSession::step(double now_sec) {
 
     EvidenceResult ev;
     if (!silent) {
+        // Suppress sharp transient clicks (e.g. keyboard typing) per 256-sample frame
+        std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
+        constexpr size_t kFrame = 256;
+        const size_t n_frames = window_len_ / kFrame;
+        if (n_frames >= 8) {
+            std::vector<float> rms_list(n_frames);
+            for (size_t fi = 0; fi < n_frames; ++fi) {
+                const float* p = &clean_buf_[fi * kFrame];
+                float ss = 0.0f;
+                for (size_t j = 0; j < kFrame; ++j) ss += p[j] * p[j];
+                rms_list[fi] = std::sqrt(ss / static_cast<float>(kFrame));
+            }
+            std::vector<float> sorted_rms = rms_list;
+            std::nth_element(sorted_rms.begin(), sorted_rms.begin() + n_frames / 2, sorted_rms.end());
+            const float med = sorted_rms[n_frames / 2];
+            if (med > 1e-4f) {
+                const float thresh = med * 3.5f;
+                const float cap = med * 3.0f;
+                for (size_t fi = 0; fi < n_frames; ++fi) {
+                    if (rms_list[fi] > thresh) {
+                        const float scale = cap / rms_list[fi];
+                        float* p = &clean_buf_[fi * kFrame];
+                        for (size_t j = 0; j < kFrame; ++j) p[j] *= scale;
+                    }
+                }
+            }
+        }
+
         extractor_.set_density(AudfprintExtractor::kDensity);
         ev = matcher_.match_window(
             *index_,
             extractor_,
-            window_buf_.data(),
+            clean_buf_.data(),
             window_len_,
             now_sec,
             has_exp ? exp_track : 0u,
@@ -145,7 +174,7 @@ StepSnapshot RecognitionSession::step(double now_sec) {
             ev = matcher_.match_window(
                 *index_,
                 extractor_,
-                window_buf_.data(),
+                clean_buf_.data(),
                 window_len_,
                 now_sec,
                 has_exp ? exp_track : 0u,

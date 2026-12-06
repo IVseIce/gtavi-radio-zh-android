@@ -356,7 +356,7 @@ EvidenceResult MatcherWorkspace::match_window(
             uint32_t distinct = 0;
             double age = 0.0;
             double pos = 0.0;
-            if (collect_pair_hits(expected_track, d, 0.10, cont_fresh_frame, 1, distinct, age, pos)) {
+            if (collect_pair_hits(expected_track, d, 0.05, cont_fresh_frame, 1, distinct, age, pos)) {
                 if (distinct >= static_cast<uint32_t>(cfg.track_votes) && distinct > best_cont_distinct) {
                     best_cont_distinct = distinct;
                     best_cont = {distinct, expected_track, d, age, pos};
