@@ -51,7 +51,6 @@ fun SettingsSheet(
     settings: SubtitleSettings,
     packs: List<ResourcePackInfo>,
     onUpdate: ((SubtitleSettings) -> SubtitleSettings) -> Unit,
-    onSelectPack: (ResourcePackInfo) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -185,27 +184,38 @@ fun SettingsSheet(
 
             if (packs.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                SectionLabel("字幕资源库")
+                SectionLabel("同时启用的字幕资源库")
                 packs.forEach { pack ->
-                    val active = pack.id == settings.activePackId
+                    val checked = when (pack.id) {
+                        "radio" -> settings.enableRadio
+                        "music" -> settings.enableMusic
+                        "npc" -> settings.enableNpc
+                        else -> false
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) Color(0xFFFF4D8D).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
-                            .clickable { onSelectPack(pack) }
-                            .padding(12.dp),
+                            .background(if (checked) Color(0xFFFF4D8D).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(pack.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("版本 ${pack.edition} · ${pack.tracks} 条音轨", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                            Text("${pack.tracks} 音轨 · ${pack.cues} 条字幕", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
                         }
-                        if (active) {
-                            Text("使用中", color = Color(0xFFFF4D8D), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Switch(
+                            checked = checked,
+                            onCheckedChange = { c ->
+                                when (pack.id) {
+                                    "radio" -> onUpdate { it.copy(enableRadio = c) }
+                                    "music" -> onUpdate { it.copy(enableMusic = c) }
+                                    "npc" -> onUpdate { it.copy(enableNpc = c) }
+                                }
+                            }
+                        )
                     }
                 }
             }

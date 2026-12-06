@@ -15,9 +15,10 @@ void BroadcastTracker::reset() {
     silent_streak_ = 0;
 }
 
-bool BroadcastTracker::has_expected(double now, uint32_t& out_track, double& out_pos) const noexcept {
+bool BroadcastTracker::has_expected(double now, uint32_t& out_lib, uint32_t& out_track, double& out_pos) const noexcept {
     if (has_anchor_ && now <= anchor_.source_end &&
         now >= anchor_.stamp && (now - anchor_.stamp) <= cfg_.track_memory) {
+        out_lib = anchor_.lib_index;
         out_track = anchor_.track_n;
         out_pos = anchor_.pos + (now - anchor_.stamp);
         return true;
@@ -27,6 +28,7 @@ bool BroadcastTracker::has_expected(double now, uint32_t& out_track, double& out
 
 void BroadcastTracker::lock(const MatchResult& m, double pos, double now, double track_duration) {
     line_.state = TrackerState::LOCKED;
+    line_.lib_index = m.lib_index;
     line_.track_n = m.track_n;
     line_.pos = pos;
     line_.stamp = now;
@@ -50,9 +52,9 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
             return line_;
         }
         // BroadcastSpeechTracker: silence invalidates display, retains anchor for quick local re-verify
-        uint32_t exp_t = 0;
+        uint32_t exp_l = 0, exp_t = 0;
         double exp_p = 0.0;
-        const bool keep_anchor = has_expected(now, exp_t, exp_p);
+        const bool keep_anchor = has_expected(now, exp_l, exp_t, exp_p);
         const Timeline saved_anchor = anchor_;
 
         has_anchor_ = false;
@@ -69,26 +71,27 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
     }
     silent_streak_ = 0;
 
-    uint32_t exp_track = 0;
+    uint32_t exp_lib = 0, exp_track = 0;
     double projected = 0.0;
-    const bool expected = has_expected(now, exp_track, projected);
+    const bool expected = has_expected(now, exp_lib, exp_track, projected);
 
     MatchResult m = ev.discovery;
-    if (m.valid && has_anchor_ && now > anchor_.source_end && m.track_n == anchor_.track_n &&
+    if (m.valid && has_anchor_ && now > anchor_.source_end &&
+        m.lib_index == anchor_.lib_index && m.track_n == anchor_.track_n &&
         std::abs(m.offset_seconds - anchor_.pos - (now - anchor_.stamp)) < cfg_.track_error) {
         m.valid = false;
     }
 
-    const bool consistent = has_candidate_ && m.valid && m.track_n == candidate_.track_n &&
+    const bool consistent = has_candidate_ && m.valid &&
+        m.lib_index == candidate_.lib_index && m.track_n == candidate_.track_n &&
         (now - candidate_.capture_timestamp) > 0.0 &&
         (now - candidate_.capture_timestamp) <= 1.6 * cfg_.interval &&
         std::abs(m.offset_seconds - candidate_.offset_seconds - (now - candidate_.capture_timestamp)) < cfg_.jump * 0.5;
 
     bool relocating = false;
     if (expected) {
-        relocating = m.valid && (m.track_n != exp_track || std::abs(projected - m.offset_seconds) >= cfg_.jump);
-        // For single-channel mic capture, allow switch if confirmed by 2 consecutive hits or strong discovery
-        const bool can_switch = consistent || (m.valid && m.matched_hashes >= 14 && m.runner_up * 2 <= m.matched_hashes);
+        relocating = m.valid && (m.lib_index != exp_lib || m.track_n != exp_track || std::abs(projected - m.offset_seconds) >= cfg_.jump);
+        const bool can_switch = consistent || (m.valid && m.matched_hashes >= 12 && m.runner_up * 2 <= m.matched_hashes);
         if (!relocating || !can_switch) {
             const MatchResult& follow = (relocating || !m.valid) ? ev.continuation : m;
             if (follow.valid) {
@@ -120,7 +123,8 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
         hits_ = consistent ? (hits_ + 1) : 1;
         candidate_ = m;
         has_candidate_ = true;
-        if (hits_ >= cfg_.confirm) {
+        const bool instant_strong = (m.matched_hashes >= 12 && m.runner_up * 2 <= m.matched_hashes);
+        if (hits_ >= cfg_.confirm || instant_strong) {
             ++revision_;
             lock(m, m.offset_seconds, now, track_duration);
         } else {

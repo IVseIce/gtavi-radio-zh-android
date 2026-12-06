@@ -15,6 +15,7 @@ namespace gamesub {
 
 struct StepSnapshot {
     int state = 0;          // TrackerState: 0=SEARCHING, 1=SWITCHING, 2=LOCKED, 3=LOST
+    uint32_t lib_index = 0; // 0-based index into indices_
     uint32_t track_n = 0;   // 1-based track ID, 0 if none
     double pos_sec = 0.0;   // current position in track (seconds)
     double confidence = 0.0;
@@ -37,7 +38,7 @@ public:
     static constexpr size_t kWindowSamples = 25909; // round(2.35 * 11025)
     static constexpr size_t kWarmupSamples = 16538; // round(1.5 * 11025)
 
-    RecognitionSession(std::shared_ptr<FpIndex> index, int input_sample_rate);
+    RecognitionSession(std::vector<std::shared_ptr<FpIndex>> indices, int input_sample_rate);
 
     void configure(double silence_db, int min_votes, double margin, double mic_gain);
     void reset();
@@ -52,7 +53,7 @@ public:
 private:
     MatchConfig match_cfg_{};
     TrackerConfig tracker_cfg_{};
-    std::shared_ptr<FpIndex> index_;
+    std::vector<std::shared_ptr<FpIndex>> indices_;
     SpscRingBuffer ring_;
     StreamingResampler resampler_;
     AudfprintExtractor extractor_;

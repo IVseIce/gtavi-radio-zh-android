@@ -10,6 +10,7 @@ data class ResourcePackInfo(
     val name: String,
     val edition: String,
     val tracks: Int,
+    val cues: Int,
     val fpIndexFile: File,
     val subtitlesDbFile: File
 )
@@ -18,43 +19,42 @@ class ResourcePackManager(private val context: Context) {
     private val packsRoot = File(context.filesDir, "packs")
 
     companion object {
-        const val DEFAULT_PACK_ID = "gtavi-radio-chs"
+        val BUNDLED_PACK_IDS = listOf("radio", "music", "npc")
     }
 
-    fun ensureDefaultPackExtracted(onProgress: ((String) -> Unit)? = null): ResourcePackInfo {
-        val targetDir = File(packsRoot, DEFAULT_PACK_ID)
-        val fpTarget = File(targetDir, "fp_index.bin")
-        val subTarget = File(targetDir, "subtitles.sqlite")
-        val manifestTarget = File(targetDir, "manifest.json")
+    fun ensureAllDefaultPacksExtracted(onProgress: ((String) -> Unit)? = null): List<ResourcePackInfo> {
+        val result = mutableListOf<ResourcePackInfo>()
+        for (packId in BUNDLED_PACK_IDS) {
+            val targetDir = File(packsRoot, packId)
+            val fpTarget = File(targetDir, "fp_index.bin")
+            val subTarget = File(targetDir, "subtitles.sqlite")
+            val manifestTarget = File(targetDir, "manifest.json")
 
-        val assetPrefix = "packs/$DEFAULT_PACK_ID"
-        val assetManifestText = context.assets.open("$assetPrefix/manifest.json").bufferedReader().use { it.readText() }
-        val assetEdition = JSONObject(assetManifestText).optString("edition", "")
+            val assetPrefix = "packs/$packId"
+            val assetManifestText = context.assets.open("$assetPrefix/manifest.json").bufferedReader().use { it.readText() }
+            val assetEdition = JSONObject(assetManifestText).optString("edition", "")
 
-        val needsCopy = !fpTarget.exists() || !subTarget.exists() || !manifestTarget.exists() ||
-            runCatching {
-                JSONObject(manifestTarget.readText()).optString("edition", "") != assetEdition
-            }.getOrDefault(true)
+            val needsCopy = !fpTarget.exists() || !subTarget.exists() || !manifestTarget.exists() ||
+                runCatching {
+                    JSONObject(manifestTarget.readText()).optString("edition", "") != assetEdition
+                }.getOrDefault(true)
 
-        if (needsCopy) {
-            targetDir.mkdirs()
-            onProgress?.invoke("正在释放指纹索引资源包...")
-            copyAsset("$assetPrefix/fp_index.bin", fpTarget)
-            onProgress?.invoke("正在释放双语字幕库...")
-            copyAsset("$assetPrefix/subtitles.sqlite", subTarget)
-            manifestTarget.writeText(assetManifestText)
+            if (needsCopy) {
+                targetDir.mkdirs()
+                onProgress?.invoke("正在释放 $packId 资源包...")
+                copyAsset("$assetPrefix/fp_index.bin", fpTarget)
+                copyAsset("$assetPrefix/subtitles.sqlite", subTarget)
+                manifestTarget.writeText(assetManifestText)
+            }
+            loadPack(targetDir)?.let { result.add(it) }
         }
-
-        return loadPack(targetDir) ?: error("Failed to load default resource pack")
+        return result
     }
 
     fun listInstalledPacks(): List<ResourcePackInfo> {
         val dirs = packsRoot.listFiles { f -> f.isDirectory } ?: return emptyList()
-        return dirs.mapNotNull { loadPack(it) }.sortedBy { it.id }
-    }
-
-    fun getPack(packId: String): ResourcePackInfo? {
-        return loadPack(File(packsRoot, packId))
+        val order = mapOf("radio" to 0, "music" to 1, "npc" to 2)
+        return dirs.mapNotNull { loadPack(it) }.sortedBy { order[it.id] ?: 99 }
     }
 
     private fun loadPack(dir: File): ResourcePackInfo? {
@@ -64,16 +64,19 @@ class ResourcePackManager(private val context: Context) {
         val manifestFile = File(dir, "manifest.json")
         var edition = ""
         var tracks = 0
+        var cues = 0
         if (manifestFile.exists()) {
             runCatching {
                 val json = JSONObject(manifestFile.readText())
                 edition = json.optString("edition", "")
                 tracks = json.optInt("tracks", 0)
+                cues = json.optInt("cues", 0)
             }
         }
         val displayName = when (dir.name) {
-            "gtavi-radio-chs" -> "GTA VI 电台/播客 (简体中文)"
-            "gtavi-radio-cht" -> "GTA VI 電台/播客 (繁體中文)"
+            "radio" -> "电台节目与播客"
+            "music" -> "电台音乐歌词"
+            "npc" -> "路人 NPC 对话"
             else -> dir.name
         }
         return ResourcePackInfo(
@@ -81,6 +84,7 @@ class ResourcePackManager(private val context: Context) {
             name = displayName,
             edition = edition,
             tracks = tracks,
+            cues = cues,
             fpIndexFile = fp,
             subtitlesDbFile = sub
         )
@@ -90,7 +94,7 @@ class ResourcePackManager(private val context: Context) {
         val tmp = File(destFile.parentFile, destFile.name + ".tmp")
         context.assets.open(assetPath).use { input ->
             FileOutputStream(tmp).use { output ->
-                val buf = ByteArray(256 * 1024)
+                val buf = ByteArray(512 * 1024)
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break

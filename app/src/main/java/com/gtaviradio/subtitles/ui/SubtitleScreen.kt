@@ -173,7 +173,7 @@ fun SubtitleScreen(
             ) {
                 itemsIndexed(
                     items = uiState.cues,
-                    key = { idx, cue -> "${uiState.trackN}_${idx}_${cue.startSec}" }
+                    key = { idx, cue -> "${uiState.libIndex}_${uiState.trackN}_${idx}_${cue.startSec}" }
                 ) { index, cue ->
                     val distance = if (uiState.activeCueIndex >= 0) abs(index - uiState.activeCueIndex) else index + 1
                     val isActive = index == uiState.activeCueIndex

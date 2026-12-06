@@ -27,6 +27,7 @@ struct TrackerConfig {
 
 struct Timeline {
     TrackerState state = TrackerState::SEARCHING;
+    uint32_t lib_index = 0;
     uint32_t track_n = 0;
     double pos = 0.0;
     double stamp = 0.0;
@@ -47,7 +48,7 @@ public:
     const TrackerConfig& config() const noexcept { return cfg_; }
 
     void reset();
-    bool has_expected(double now, uint32_t& out_track, double& out_pos) const noexcept;
+    bool has_expected(double now, uint32_t& out_lib, uint32_t& out_track, double& out_pos) const noexcept;
     const Timeline& update(const EvidenceResult& ev, double now, bool silent, double track_duration);
     const Timeline& current() const noexcept { return line_; }
 

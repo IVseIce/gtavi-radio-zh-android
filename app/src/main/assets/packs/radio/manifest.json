@@ -1,4 +1,5 @@
 {
+  "id": "radio",
   "format": "GSFPIDX1",
   "edition": "2026-12-03-r3",
   "tracks": 5056,
@@ -6,8 +7,7 @@
   "postings": 9098220,
   "frame_bits": 19,
   "max_postings": 240,
-  "hot_hashes": 12,
   "fp_index_bytes": 40587256,
   "subtitles_bytes": 5447680,
-  "elapsed_seconds": 14.31
+  "elapsed_seconds": 0.38
 }

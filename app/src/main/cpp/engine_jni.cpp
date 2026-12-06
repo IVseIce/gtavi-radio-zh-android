@@ -50,10 +50,21 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCloseIndex(
 
 JNIEXPORT jlong JNICALL
 Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCreateSession(
-    JNIEnv* /*env*/, jobject /*thiz*/, jlong index_handle, jint input_sample_rate) {
-    if (!index_handle) return 0;
-    auto* idx = reinterpret_cast<IndexHandle*>(index_handle);
-    auto* sess = new gamesub::RecognitionSession(*idx, static_cast<int>(input_sample_rate));
+    JNIEnv* env, jobject /*thiz*/, jlongArray jindex_handles, jint input_sample_rate) {
+    if (!jindex_handles) return 0;
+    const jsize len = env->GetArrayLength(jindex_handles);
+    if (len <= 0) return 0;
+    std::vector<jlong> handles(static_cast<size_t>(len));
+    env->GetLongArrayRegion(jindex_handles, 0, len, handles.data());
+    std::vector<std::shared_ptr<gamesub::FpIndex>> indices;
+    indices.reserve(static_cast<size_t>(len));
+    for (jlong h : handles) {
+        if (h) {
+            indices.push_back(*reinterpret_cast<IndexHandle*>(h));
+        }
+    }
+    if (indices.empty()) return 0;
+    auto* sess = new gamesub::RecognitionSession(std::move(indices), static_cast<int>(input_sample_rate));
     return reinterpret_cast<jlong>(sess);
 }
 
@@ -97,7 +108,7 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeStep(
     if (!session_handle || !jout) return;
     auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
     const auto snap = sess->step(now_sec);
-    double out[8] = {
+    double out[9] = {
         static_cast<double>(snap.state),
         static_cast<double>(snap.track_n),
         snap.pos_sec,
@@ -105,9 +116,10 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeStep(
         static_cast<double>(snap.votes),
         snap.level_db,
         snap.match_ms,
-        static_cast<double>(snap.revision)
+        static_cast<double>(snap.revision),
+        static_cast<double>(snap.lib_index)
     };
-    env->SetDoubleArrayRegion(jout, 0, 8, out);
+    env->SetDoubleArrayRegion(jout, 0, 9, out);
 }
 
 } // extern "C"

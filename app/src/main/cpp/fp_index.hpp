@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ static_assert(sizeof(IndexHeader) == 64);
 
 struct MatchResult {
     bool valid = false;
+    uint32_t lib_index = 0;
     uint32_t track_n = 0;
     double offset_seconds = 0.0; // position at capture_timestamp (end of window)
     double capture_timestamp = 0.0;
@@ -117,16 +119,27 @@ private:
 class MatcherWorkspace {
 public:
     EvidenceResult match_window(
-        const FpIndex& index,
+        const std::vector<std::shared_ptr<FpIndex>>& indices,
         AudfprintExtractor& extractor,
         const float* pcm,
         size_t count,
         double end_time,
+        uint32_t expected_lib,
         uint32_t expected_track, // 0 if none
         double expected_pos,
         const MatchConfig& cfg);
 
 private:
+    EvidenceResult match_single_index(
+        uint32_t lib_index,
+        const FpIndex& index,
+        double dur,
+        double frame_sec,
+        double end_time,
+        bool check_continuation,
+        uint32_t expected_track,
+        double expected_pos,
+        const MatchConfig& cfg);
     struct VoteEntry {
         uint64_t key;   // (uint64_t(track_n) << 32) | uint32_t(offset_d + 0x80000000LL)
         uint32_t hash;

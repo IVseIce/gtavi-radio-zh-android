@@ -31,7 +31,9 @@ data class SubtitleSettings(
     val silenceDb: Float = -70f,
     val micGain: Float = 2.5f,
     val showStatusPill: Boolean = true,
-    val activePackId: String = ResourcePackManager.DEFAULT_PACK_ID
+    val enableRadio: Boolean = true,
+    val enableMusic: Boolean = true,
+    val enableNpc: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -47,7 +49,9 @@ class SettingsRepository(private val context: Context) {
         val SILENCE_DB = floatPreferencesKey("silence_db")
         val MIC_GAIN = floatPreferencesKey("mic_gain")
         val SHOW_STATUS_PILL = booleanPreferencesKey("show_status_pill")
-        val ACTIVE_PACK_ID = stringPreferencesKey("active_pack_id")
+        val ENABLE_RADIO = booleanPreferencesKey("enable_radio")
+        val ENABLE_MUSIC = booleanPreferencesKey("enable_music")
+        val ENABLE_NPC = booleanPreferencesKey("enable_npc")
     }
 
     val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
@@ -65,7 +69,9 @@ class SettingsRepository(private val context: Context) {
             silenceDb = p[Keys.SILENCE_DB] ?: -70f,
             micGain = p[Keys.MIC_GAIN] ?: 2.5f,
             showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
-            activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
+            enableRadio = p[Keys.ENABLE_RADIO] ?: true,
+            enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
+            enableNpc = p[Keys.ENABLE_NPC] ?: true
         )
     }
 
@@ -85,7 +91,9 @@ class SettingsRepository(private val context: Context) {
                 silenceDb = p[Keys.SILENCE_DB] ?: -70f,
                 micGain = p[Keys.MIC_GAIN] ?: 2.5f,
                 showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
-                activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
+                enableRadio = p[Keys.ENABLE_RADIO] ?: true,
+                enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
+                enableNpc = p[Keys.ENABLE_NPC] ?: true
             )
             val next = transform(current)
             p[Keys.LANGUAGE_MODE] = next.languageMode.name
@@ -99,7 +107,9 @@ class SettingsRepository(private val context: Context) {
             p[Keys.SILENCE_DB] = next.silenceDb
             p[Keys.MIC_GAIN] = next.micGain
             p[Keys.SHOW_STATUS_PILL] = next.showStatusPill
-            p[Keys.ACTIVE_PACK_ID] = next.activePackId
+            p[Keys.ENABLE_RADIO] = next.enableRadio
+            p[Keys.ENABLE_MUSIC] = next.enableMusic
+            p[Keys.ENABLE_NPC] = next.enableNpc
         }
     }
 }

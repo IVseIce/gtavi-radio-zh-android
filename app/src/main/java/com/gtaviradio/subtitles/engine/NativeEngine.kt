@@ -11,7 +11,7 @@ class NativeEngine {
     external fun nativeSetTrackDurations(indexHandle: Long, durations: DoubleArray)
     external fun nativeCloseIndex(indexHandle: Long)
 
-    external fun nativeCreateSession(indexHandle: Long, inputSampleRate: Int): Long
+    external fun nativeCreateSession(indexHandles: LongArray, inputSampleRate: Int): Long
     external fun nativeDestroySession(sessionHandle: Long)
     external fun nativeConfigure(
         sessionHandle: Long,

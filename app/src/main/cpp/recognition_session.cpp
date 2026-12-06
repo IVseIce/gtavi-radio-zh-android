@@ -87,8 +87,8 @@ void suppress_impulses(float* buf, size_t n, float thresh_mult, float cap_mult) 
 }
 } // namespace
 
-RecognitionSession::RecognitionSession(std::shared_ptr<FpIndex> index, int input_sample_rate)
-    : index_(std::move(index)),
+RecognitionSession::RecognitionSession(std::vector<std::shared_ptr<FpIndex>> indices, int input_sample_rate)
+    : indices_(std::move(indices)),
       ring_(static_cast<size_t>(std::max(16000, input_sample_rate)) * 4), // 4s ring buffer
       resampler_(input_sample_rate),
       extractor_(kWindowSamples + 1024),
@@ -197,9 +197,9 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     const double level_db = compute_tail_db();
     const bool silent = level_db < tracker_cfg_.silence_db;
 
-    uint32_t exp_track = 0;
+    uint32_t exp_lib = 0, exp_track = 0;
     double exp_pos = 0.0;
-    const bool has_exp = tracker_.has_expected(now_sec, exp_track, exp_pos);
+    const bool has_exp = tracker_.has_expected(now_sec, exp_lib, exp_track, exp_pos);
 
     EvidenceResult ev;
     if (!silent) {
@@ -209,11 +209,12 @@ StepSnapshot RecognitionSession::step(double now_sec) {
 
         extractor_.set_density(AudfprintExtractor::kDensity);
         ev = matcher_.match_window(
-            *index_,
+            indices_,
             extractor_,
             clean_buf_.data(),
             window_len_,
             now_sec,
+            exp_lib,
             has_exp ? exp_track : 0u,
             exp_pos,
             match_cfg_);
@@ -225,11 +226,12 @@ StepSnapshot RecognitionSession::step(double now_sec) {
             suppress_impulses(clean_buf_.data(), window_len_, 2.8f, 2.5f);
             extractor_.set_density(120.0);
             ev = matcher_.match_window(
-                *index_,
+                indices_,
                 extractor_,
                 clean_buf_.data(),
                 window_len_,
                 now_sec,
+                exp_lib,
                 has_exp ? exp_track : 0u,
                 exp_pos,
                 match_cfg_);
@@ -243,11 +245,12 @@ StepSnapshot RecognitionSession::step(double now_sec) {
             suppress_impulses(clean_buf_.data(), window_len_, 2.5f, 2.2f);
             extractor_.set_density(140.0);
             ev = matcher_.match_window(
-                *index_,
+                indices_,
                 extractor_,
                 clean_buf_.data(),
                 window_len_,
                 now_sec,
+                exp_lib,
                 has_exp ? exp_track : 0u,
                 exp_pos,
                 match_cfg_);
@@ -255,10 +258,12 @@ StepSnapshot RecognitionSession::step(double now_sec) {
         extractor_.set_density(AudfprintExtractor::kDensity);
     }
 
-    uint32_t dur_track = 0;
-    if (ev.discovery.valid) dur_track = ev.discovery.track_n;
-    else if (ev.continuation.valid) dur_track = ev.continuation.track_n;
-    const double track_dur = dur_track > 0 ? index_->track_duration(dur_track) : 0.0;
+    uint32_t dur_lib = 0, dur_track = 0;
+    if (ev.discovery.valid) { dur_lib = ev.discovery.lib_index; dur_track = ev.discovery.track_n; }
+    else if (ev.continuation.valid) { dur_lib = ev.continuation.lib_index; dur_track = ev.continuation.track_n; }
+    const double track_dur = (dur_track > 0 && dur_lib < indices_.size() && indices_[dur_lib])
+        ? indices_[dur_lib]->track_duration(dur_track)
+        : 0.0;
 
     const int old_state = static_cast<int>(tracker_.current().state);
     const Timeline& line = tracker_.update(ev, now_sec, silent, track_dur);
@@ -266,14 +271,15 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     const auto t_end = std::chrono::steady_clock::now();
     const double elapsed_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
 
-    LOGI("step win=%zu db=%.1f silent=%d exp=(%d,t=%u,p=%.2f) disc=(%d,t=%u,p=%.2f,v=%u/%u,age=%.2f) cont=(%d,t=%u,p=%.2f,v=%u,age=%.2f) st=%d->%d t=%u p=%.2f ms=%.1f",
+    LOGI("step win=%zu db=%.1f silent=%d exp=(%d,l=%u,t=%u,p=%.2f) disc=(%d,l=%u,t=%u,p=%.2f,v=%u/%u) cont=(%d,l=%u,t=%u,p=%.2f,v=%u) st=%d->%d l=%u t=%u p=%.2f ms=%.1f",
          window_len_, level_db, silent ? 1 : 0,
-         has_exp ? 1 : 0, exp_track, exp_pos,
-         ev.discovery.valid ? 1 : 0, ev.discovery.track_n, ev.discovery.offset_seconds, ev.discovery.matched_hashes, ev.discovery.runner_up, ev.discovery.evidence_age,
-         ev.continuation.valid ? 1 : 0, ev.continuation.track_n, ev.continuation.offset_seconds, ev.continuation.matched_hashes, ev.continuation.evidence_age,
-         old_state, static_cast<int>(line.state), line.track_n, line.pos, elapsed_ms);
+         has_exp ? 1 : 0, exp_lib, exp_track, exp_pos,
+         ev.discovery.valid ? 1 : 0, ev.discovery.lib_index, ev.discovery.track_n, ev.discovery.offset_seconds, ev.discovery.matched_hashes, ev.discovery.runner_up,
+         ev.continuation.valid ? 1 : 0, ev.continuation.lib_index, ev.continuation.track_n, ev.continuation.offset_seconds, ev.continuation.matched_hashes,
+         old_state, static_cast<int>(line.state), line.lib_index, line.track_n, line.pos, elapsed_ms);
 
     snap.state = static_cast<int>(line.state);
+    snap.lib_index = line.lib_index;
     snap.track_n = line.track_n;
     snap.pos_sec = line.pos;
     snap.confidence = line.match.confidence;

@@ -141,22 +141,23 @@ inline int32_t key_offset(uint64_t k) noexcept {
 } // namespace
 
 EvidenceResult MatcherWorkspace::match_window(
-    const FpIndex& index,
+    const std::vector<std::shared_ptr<FpIndex>>& indices,
     AudfprintExtractor& extractor,
     const float* pcm,
     size_t count,
     double end_time,
+    uint32_t expected_lib,
     uint32_t expected_track,
     double expected_pos,
     const MatchConfig& cfg) {
 
-    EvidenceResult ev;
-    if (!index.is_open() || count < 512) return ev;
+    EvidenceResult best_ev;
+    if (indices.empty() || count < 512) return best_ev;
 
     const double dur = static_cast<double>(count) / static_cast<double>(cfg.rate);
     const double frame_sec = static_cast<double>(cfg.hop) / static_cast<double>(cfg.rate);
 
-    // Dual-phase query: shift = 0 and shift = hop/2 (128)
+    // Dual-phase query: shift = 0 and shift = hop/2 (128) -- extracted ONCE for all libraries!
     q_unique_.clear();
     for (int shift : {0, cfg.hop / 2}) {
         if (count <= static_cast<size_t>(shift) + 512) continue;
@@ -165,7 +166,7 @@ EvidenceResult MatcherWorkspace::match_window(
             q_unique_.push_back(ht);
         }
     }
-    if (q_unique_.empty()) return ev;
+    if (q_unique_.empty()) return best_ev;
 
     std::sort(q_unique_.begin(), q_unique_.end(), [](const HashTime& a, const HashTime& b) {
         return a.hash != b.hash ? a.hash < b.hash : a.time < b.time;
@@ -173,6 +174,42 @@ EvidenceResult MatcherWorkspace::match_window(
     q_unique_.erase(std::unique(q_unique_.begin(), q_unique_.end(), [](const HashTime& a, const HashTime& b) {
         return a.hash == b.hash && a.time == b.time;
     }), q_unique_.end());
+
+    for (uint32_t lib = 0; lib < static_cast<uint32_t>(indices.size()); ++lib) {
+        if (!indices[lib] || !indices[lib]->is_open()) continue;
+        const bool check_cont = (expected_track > 0 && expected_lib == lib);
+        EvidenceResult ev = match_single_index(
+            lib, *indices[lib], dur, frame_sec, end_time,
+            check_cont, expected_track, expected_pos, cfg);
+
+        if (ev.discovery.valid) {
+            if (!best_ev.discovery.valid || ev.discovery.matched_hashes > best_ev.discovery.matched_hashes) {
+                best_ev.discovery = ev.discovery;
+            }
+        }
+        if (ev.continuation.valid) {
+            best_ev.continuation = ev.continuation;
+        }
+        if (ev.ambiguous) {
+            best_ev.ambiguous = true;
+        }
+    }
+    return best_ev;
+}
+
+EvidenceResult MatcherWorkspace::match_single_index(
+    uint32_t lib_index,
+    const FpIndex& index,
+    double dur,
+    double frame_sec,
+    double end_time,
+    bool check_continuation,
+    uint32_t expected_track,
+    double expected_pos,
+    const MatchConfig& cfg) {
+
+    EvidenceResult ev;
+    if (!index.is_open() || q_unique_.empty()) return ev;
 
     // Collect votes from inverted index
     votes_.clear();
@@ -339,14 +376,14 @@ EvidenceResult MatcherWorkspace::match_window(
         if (normal_accept || noisy_accept) {
             const double conf = std::min(1.0, static_cast<double>(best) / (2.0 * cfg.min_votes)) *
                                 (1.0 - static_cast<double>(second) / static_cast<double>(std::max<uint32_t>(1, best)));
-            ev.discovery = {true, ranked_[0].track_n, ranked_[0].pos, end_time, conf, best, second, ranked_[0].age};
+            ev.discovery = {true, lib_index, ranked_[0].track_n, ranked_[0].pos, end_time, conf, best, second, ranked_[0].age};
         } else if (ranked_.size() > 1 && second >= static_cast<uint32_t>(cfg.min_votes / 2)) {
             ev.ambiguous = true;
         }
     }
 
     // Continuation check near expected playhead if locked
-    if (expected_track > 0) {
+    if (check_continuation && expected_track > 0) {
         const int32_t center_d = static_cast<int32_t>(std::llround((expected_pos - dur) / frame_sec));
         const int32_t radius = static_cast<int32_t>(std::floor(cfg.jump / frame_sec));
         const double cont_fresh_frame = (dur - 1.2) / frame_sec;
@@ -368,7 +405,7 @@ EvidenceResult MatcherWorkspace::match_window(
         }
         if (best_cont_distinct > 0) {
             const double conf = std::min(1.0, static_cast<double>(best_cont_distinct) / (2.0 * cfg.min_votes));
-            ev.continuation = {true, best_cont.track_n, best_cont.pos, end_time, conf, best_cont_distinct, 0, best_cont.age};
+            ev.continuation = {true, lib_index, best_cont.track_n, best_cont.pos, end_time, conf, best_cont_distinct, 0, best_cont.age};
         }
     }
 

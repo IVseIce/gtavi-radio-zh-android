@@ -31,6 +31,7 @@ data class SubtitleUiState(
     val statusMessage: String = "正在初始化...",
     val stationName: String = "",
     val trackTitle: String = "",
+    val libIndex: Int = 0,
     val trackN: Int = 0,
     val cues: List<SubtitleCue> = emptyList(),
     val activeCueIndex: Int = -1,
@@ -54,15 +55,16 @@ class RecognitionController {
     private var captureThread: Thread? = null
     private var workerThread: Thread? = null
 
-    @Volatile private var indexHandle: Long = 0L
+    @Volatile private var indexHandles: LongArray = LongArray(0)
     @Volatile private var sessionHandle: Long = 0L
-    @Volatile private var subtitleRepo: SubtitleRepository? = null
-    @Volatile private var currentPack: ResourcePackInfo? = null
+    @Volatile private var subtitleRepos: List<SubtitleRepository> = emptyList()
+    @Volatile private var loadedPacks: List<ResourcePackInfo> = emptyList()
     @Volatile private var currentSettings = SubtitleSettings()
 
     // Shared lock state between worker (500ms) and display tick (60ms when locked)
     private val stateLock = Any()
     private var lastEngineState = EngineState.SEARCHING
+    private var lastLibIndex = 0
     private var lastTrackN = 0
     private var lastPosSec = 0.0
     private var lastStampSec = 0.0
@@ -71,35 +73,53 @@ class RecognitionController {
     private var lastVotes = 0
     private var lastConfidence = 0f
 
-    fun loadPack(pack: ResourcePackInfo, progressMsg: ((String) -> Unit)? = null) {
+    fun loadPacks(packs: List<ResourcePackInfo>) {
         stop()
         synchronized(this) {
             closeResources()
-            _uiState.value = _uiState.value.copy(
-                engineState = EngineState.LOADING,
-                statusMessage = "正在映射指纹索引...",
-                packName = pack.name
-            )
-            progressMsg?.invoke("正在映射指纹索引...")
-            val repo = SubtitleRepository(pack.subtitlesDbFile)
-            val durations = repo.loadAllTrackDurations()
-            val idx = engine.nativeOpenIndex(pack.fpIndexFile.absolutePath)
-            if (idx == 0L) {
-                repo.close()
+            if (packs.isEmpty()) {
                 _uiState.value = _uiState.value.copy(
                     engineState = EngineState.ERROR,
-                    statusMessage = "无法加载指纹索引"
+                    statusMessage = "未启用任何识别资源库",
+                    packName = ""
                 )
                 return
             }
-            engine.nativeSetTrackDurations(idx, durations)
-            subtitleRepo = repo
-            indexHandle = idx
-            currentPack = pack
+            val names = packs.joinToString(" + ") { it.name }
+            _uiState.value = _uiState.value.copy(
+                engineState = EngineState.LOADING,
+                statusMessage = "正在映射 ${packs.size} 个指纹索引...",
+                packName = names
+            )
+            val handles = LongArray(packs.size)
+            val repos = ArrayList<SubtitleRepository>(packs.size)
+            for (i in packs.indices) {
+                val pack = packs[i]
+                val repo = SubtitleRepository(pack.subtitlesDbFile)
+                val durations = repo.loadAllTrackDurations()
+                val idx = engine.nativeOpenIndex(pack.fpIndexFile.absolutePath)
+                if (idx == 0L) {
+                    repo.close()
+                    repos.forEach { it.close() }
+                    for (j in 0 until i) engine.nativeCloseIndex(handles[j])
+                    _uiState.value = _uiState.value.copy(
+                        engineState = EngineState.ERROR,
+                        statusMessage = "无法加载 ${pack.name} 索引"
+                    )
+                    return
+                }
+                engine.nativeSetTrackDurations(idx, durations)
+                handles[i] = idx
+                repos.add(repo)
+                Log.i("GameSub", "Loaded pack[$i]: ${pack.id} (${pack.tracks} tracks)")
+            }
+            subtitleRepos = repos
+            indexHandles = handles
+            loadedPacks = packs
             _uiState.value = _uiState.value.copy(
                 engineState = EngineState.SEARCHING,
-                statusMessage = "准备就绪",
-                packName = pack.name
+                statusMessage = "监听中",
+                packName = names
             )
         }
     }
@@ -120,7 +140,7 @@ class RecognitionController {
 
     @SuppressLint("MissingPermission")
     fun start() {
-        if (running.get() || indexHandle == 0L) return
+        if (running.get() || indexHandles.isEmpty()) return
         val (recorder, sampleRate) = createAudioRecord() ?: run {
             _uiState.value = _uiState.value.copy(
                 engineState = EngineState.ERROR,
@@ -129,7 +149,7 @@ class RecognitionController {
             return
         }
 
-        val sess = engine.nativeCreateSession(indexHandle, sampleRate)
+        val sess = engine.nativeCreateSession(indexHandles, sampleRate)
         if (sess == 0L) {
             recorder.release()
             _uiState.value = _uiState.value.copy(
@@ -145,6 +165,7 @@ class RecognitionController {
         running.set(true)
         synchronized(stateLock) {
             lastEngineState = EngineState.SEARCHING
+            lastLibIndex = 0
             lastTrackN = 0
             lastPosSec = 0.0
             lastStampSec = 0.0
@@ -172,7 +193,7 @@ class RecognitionController {
 
         workerThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            val stepOut = DoubleArray(8)
+            val stepOut = DoubleArray(9)
             var nextStepMs = SystemClock.elapsedRealtime()
 
             while (running.get()) {
@@ -194,6 +215,7 @@ class RecognitionController {
                         lastVotes = stepOut[4].toInt()
                         lastLevelDb = stepOut[5].toFloat()
                         lastMatchMs = stepOut[6].toFloat()
+                        lastLibIndex = stepOut[8].toInt()
                         lastStampSec = nowSec
                     }
                     nextStepMs = nowMs + 500L
@@ -212,6 +234,7 @@ class RecognitionController {
 
     private fun publishUiTick() {
         val st: EngineState
+        val libIdx: Int
         val trackN: Int
         val posSec: Double
         val stampSec: Double
@@ -222,6 +245,7 @@ class RecognitionController {
 
         synchronized(stateLock) {
             st = lastEngineState
+            libIdx = lastLibIndex
             trackN = lastTrackN
             posSec = lastPosSec
             stampSec = lastStampSec
@@ -231,8 +255,10 @@ class RecognitionController {
             conf = lastConfidence
         }
 
-        val repo = subtitleRepo
+        val repos = subtitleRepos
+        val repo = repos.getOrNull(libIdx)
         val settings = currentSettings
+        val packNames = loadedPacks.joinToString(" + ") { it.name }
         if (st == EngineState.LOCKED && trackN > 0 && repo != null) {
             val nowSec = SystemClock.elapsedRealtime() / 1000.0
             val interpPos = posSec + (nowSec - stampSec) + (settings.syncOffsetMs / 1000.0)
@@ -250,9 +276,10 @@ class RecognitionController {
             }
             _uiState.value = SubtitleUiState(
                 engineState = st,
-                statusMessage = station.ifEmpty { "已锁定电台" },
+                statusMessage = station.ifEmpty { "已锁定" },
                 stationName = station,
                 trackTitle = track?.title ?: "",
+                libIndex = libIdx,
                 trackN = trackN,
                 cues = cues,
                 activeCueIndex = activeIdx,
@@ -263,7 +290,7 @@ class RecognitionController {
                 matchMs = matchMs,
                 votes = votes,
                 confidence = conf,
-                packName = currentPack?.name ?: "",
+                packName = packNames,
                 isRunning = true
             )
         } else {
@@ -272,6 +299,7 @@ class RecognitionController {
                 statusMessage = st.label,
                 stationName = "",
                 trackTitle = "",
+                libIndex = 0,
                 trackN = 0,
                 cues = emptyList(),
                 activeCueIndex = -1,
@@ -282,7 +310,7 @@ class RecognitionController {
                 matchMs = matchMs,
                 votes = votes,
                 confidence = conf,
-                packName = currentPack?.name ?: "",
+                packName = packNames,
                 isRunning = true
             )
         }
@@ -342,13 +370,14 @@ class RecognitionController {
     }
 
     private fun closeResources() {
-        val idx = indexHandle
-        if (idx != 0L) {
-            indexHandle = 0L
-            engine.nativeCloseIndex(idx)
+        val handles = indexHandles
+        indexHandles = LongArray(0)
+        for (h in handles) {
+            if (h != 0L) engine.nativeCloseIndex(h)
         }
-        subtitleRepo?.close()
-        subtitleRepo = null
+        subtitleRepos.forEach { runCatching { it.close() } }
+        subtitleRepos = emptyList()
+        loadedPacks = emptyList()
     }
 
     fun release() {

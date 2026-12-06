@@ -70,15 +70,27 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {
-                    val defaultPack = packManager.ensureDefaultPackExtracted()
-                    val installed = packManager.listInstalledPacks()
-                    packs = installed
-                    val target = installed.find { it.id == settings.activePackId } ?: defaultPack
-                    controller.loadPack(target)
+                    packs = packManager.ensureAllDefaultPacksExtracted()
                 }
                 if (!hasMicPermission) {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                } else {
+                }
+            }
+
+            LaunchedEffect(packs, settings.enableRadio, settings.enableMusic, settings.enableNpc) {
+                if (packs.isEmpty()) return@LaunchedEffect
+                val enabled = packs.filter { p ->
+                    when (p.id) {
+                        "radio" -> settings.enableRadio
+                        "music" -> settings.enableMusic
+                        "npc" -> settings.enableNpc
+                        else -> false
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    controller.loadPacks(enabled)
+                }
+                if (hasMicPermission && enabled.isNotEmpty()) {
                     controller.start()
                 }
             }
@@ -111,15 +123,6 @@ class MainActivity : ComponentActivity() {
                     packs = packs,
                     onUpdate = { transform ->
                         scope.launch { settingsRepo.update(transform) }
-                    },
-                    onSelectPack = { pack ->
-                        scope.launch {
-                            settingsRepo.update { it.copy(activePackId = pack.id) }
-                            withContext(Dispatchers.IO) {
-                                controller.loadPack(pack)
-                            }
-                            if (hasMicPermission) controller.start()
-                        }
                     },
                     onDismiss = { showSettings = false }
                 )
