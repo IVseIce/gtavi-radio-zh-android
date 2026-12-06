@@ -1,51 +1,71 @@
-# GTAVI Radio Subtitles (Android 离线副屏版)
+<div align="center">
 
-> **开发者 / AI 助手文档**：完整的系统架构、二进制格式、C++20 识别管线、JNI 协议及踩坑记录请查阅 [DEV_GUIDE.md](DEV_GUIDE.md)。
+# GTAVI Radio Subtitles · Android 离线副屏版
 
-基于本地离线声学指纹识别（20-bit `audfprint` + `WVT1` DCT / `SPF1` 频谱校验）的 Android 横屏游戏音频双语字幕副屏应用。无需 PC 串流或云端 ASR，直接通过手机麦克风实时采集电视、音箱或游戏手柄外放音频，在本地零拷贝匹配并同步显示中英双语字幕（支持**电台节目 `radio`、电台音乐 `music`、路人对话 `npc` 以及可选的警用电台 `police`**）。
+**基于本地离线声学指纹识别的 GTA 6 游戏音频双语字幕 Android 副屏应用**
 
-## 目录结构
+[![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
+[![Core](https://img.shields.io/badge/Engine-C%2B%2B20%20NDK-00599C?logo=cplusplus&logoColor=white)](DEV_GUIDE.md)
+[![UI](https://img.shields.io/badge/UI-Jetpack%20Compose%20OLED-4285F4?logo=jetpackcompose&logoColor=white)](DEV_GUIDE.md)
+[![Upstream](https://img.shields.io/badge/Powered%20by-Veyra--LocalizationPlus-FF4D8D)](https://github.com/liusihang/Veyra-LocalizationPlus)
+[![GitHub Stars](https://img.shields.io/github/stars/OWNER/gtavi-radio-zh-android?style=social)](https://github.com/OWNER/gtavi-radio-zh-android/stargazers)
+[![GitHub Release](https://img.shields.io/github/v/release/OWNER/gtavi-radio-zh-android?color=blue)](https://github.com/OWNER/gtavi-radio-zh-android/releases)
 
-- `app/src/main/cpp/`：C++20 NDK 核心识别引擎（`libgamesub_engine.so`）
-  - `ring_buffer.hpp`：无锁 SPSC 环形缓冲（零堆分配音频采集通道）
-  - `resampler.hpp`：有状态窗函数 Sinc 降采样器（`48000/44100/16000 Hz` → `11025 Hz`）
-  - `audfprint_extractor.*`：20-bit `audfprint` 指纹提取 + `TargetExtractor('combined')` 时频白化与 4 子带分层剪枝
-  - `fp_index.*`：`mmap(PROT_READ)` 零拷贝读取 `GSFPIDX1` 紧凑二进制索引，支持多库并行匹配与稀有度加权提名
-  - `police_matcher.*`：警用电台双阶段精排引擎（`WVT1` DCT 波形模板解码 + 300–3500Hz 预加重 + 650Hz 抗引擎轰鸣高通 + 增益无关归一化互相关 NCC + `SPF1` 短片段频谱校验）
-  - `tracker.*`：对齐 `BroadcastSpeechTracker` 的状态机（`SEARCHING / SWITCHING / LOCKED / LOST`、短音轨动态 `coast`、尾音去重）
-  - `recognition_session.*` & `engine_jni.cpp`：4 级抗噪级联调度与 JNI 桥接
-- `app/src/main/java/com/gtaviradio/subtitles/`：Kotlin + Jetpack Compose 纯黑 OLED 居中歌词滚动 UI、设置面板与 `.zip` 外部包导入器
-- `tools/`：PC 端数据库转换与打包工具
-  - `import_gamesub_pack.py`：从 `GameSub` 完整包生成内置基础包（`radio / music / npc`）
-  - `build_police_pack.py`：从 `GameSub` 完整包生成可选外部警用电台扩展包 `police_pack.zip`（约 2.1 GB）
-  - `convert_library.py` & `verify_index.py`：单库转换与一致性校验工具
-- `resources/`（**不进 Git**，统一存放所有外部大型二进制资源）：
-  - `resources/apk_assets/packs/{radio,music,npc}/`：编译时自动打包进 APK 的基础资源包（`fp_index.bin` + `subtitles.sqlite` + `manifest.json`）
-  - `resources/police_pack.zip`：可选的警用电台外部扩展包（不打入 APK，由用户在 App 内选择 `.zip` 导入）
+</div>
 
 ---
 
-## 二次开发与构建指南
+## 💡 项目缘起与特别致谢 (Credits & Acknowledgements)
 
-为保证 Git 仓库轻量（`< 1 MB`），所有 `*.bin`、`*.sqlite` 及 `resources/` 目录均已通过 `.gitignore` 排除，**不会提交到 Git**。
+> **本项目的所有核心字幕数据库、声学指纹库与识别算法灵感均源自原作者 [liusihang](https://github.com/liusihang) 的开源项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（GameSub 插件）与 [Veyra](https://github.com/liusihang/Veyra-LocalizationPlus)！**
 
-### 第一步：准备外部资源包到 `resources/`
+- 📺 **灵感来源 B 站视频**：[https://www.bilibili.com/video/BV1fhCNzBEze/](https://www.bilibili.com/video/BV1fhCNzBEze/)
+- 原项目原本是为 PC 端采集卡插帧软件 **Veyra** 打造的实时游戏字幕插件。因为我不想折腾采集卡，希望直接把闲置手机放在屏幕前充当**零延迟、纯离线的副屏字幕机**，于是参考原项目的识别方案与算法思想，将引擎完整移植到了 Android 端。
+- **在此由衷感谢原作者付出的惊人工作量**：他为**数十万条乃至上百万条**游戏内音频（电台节目、电台音乐、路人 NPC 对话、以及海量警用无线电）整理了双语字幕、翻译润色并构建了极高精度的声学指纹与波形模板库——没有原作团队的底层积累，就没有这个手机副屏版！
+- 再次感谢 **Veyra** 与 **Veyra-LocalizationPlus**！如果你在 PC 上使用采集卡方案，强烈推荐直接使用原版项目。
 
-克隆仓库后，请通过以下任一方式将基础资源包放入 `resources/apk_assets/packs/`（若缺失，Gradle 构建时会在 `preBuild` 阶段给出明确提示）：
+---
 
-1. **方式 A：从 `GameSub` 完整包本地生成（推荐）**
-   ```powershell
-   # 1. 生成内置进 APK 的基础包（radio + music + npc）
-   python tools/import_gamesub_pack.py "<GameSub完整包目录>" resources/apk_assets/packs
+## ✨ 功能特性
 
-   # 2. （可选）生成外部导入用的警用电台扩展包 resources/police_pack.zip（约 2.1 GB）
-   "<GameSub完整包目录>\runtime\python.exe" tools/build_police_pack.py "<GameSub完整包目录>" resources
+- **完全离线识别**：手机麦克风实时采集电视/音箱/手柄外放音频，本地 `C++20 NDK` 引擎毫秒级检索，**无需 PC 串流、无需联网、无云端 ASR 费用**。
+- **四库同步覆盖**：
+  - 内置基础库（随 APK 开箱即用）：**电台节目 (`radio`)**、**电台音乐 (`music`)**、**路人 NPC 对话 (`npc`)**；
+  - 可选外部扩展包（App 内直接导入 `.zip`）：**警用电台 (`police`)**，涵盖 112 万余条警用语音变体。
+- **重度游戏场景抗噪优化**：
+  - 4 级抗噪级联 + 时频白化 / 4 子带分层剪枝，有效对抗游戏内的引擎轰鸣、鸣笛与枪声；
+  - 针对手柄外放低音量、短播报的警用电台，移植 `WVT1` 增益无关互相关（NCC）+ `SPF1` 频谱校验。
+- **OLED 副屏专属体验**：纯黑省电背景、居中歌词式滚动字幕（支持手势上下拖拽回看，松手 1 秒自动归位）、无操作 3.5 秒自动隐藏控件防烧屏。
+
+---
+
+## 🚀 二次开发与快速构建教程
+
+> 完整的 C++20 引擎架构、二进制格式（`GSFPIDX1` / `WVT1` / `SPF1`）、JNI 协议及调试踩坑记录，请直接查阅 **[开发技术文档 DEV_GUIDE.md](DEV_GUIDE.md)**（专为开发者与 AI 助手编写）。
+
+为了保持 Git 仓库轻量（`< 150 KB`），所有大型二进制指纹库与字幕数据库（`*.bin` / `*.sqlite` / `resources/`）均**未提交到 Git**。
+
+### 1. 克隆仓库并下载资源包
+
+1. 克隆本项目代码：
+   ```bash
+   git clone https://github.com/OWNER/gtavi-radio-zh-android.git
+   cd gtavi-radio-zh-android
    ```
-2. **方式 B：从 Releases 下载预构建资源包**
-   - 下载 `base_packs.zip` 并解压至 `resources/apk_assets/packs/{radio,music,npc}/`；
-   - 如需警用电台，下载 `police_pack.zip` 拷入手机并在 App 设置页导入即可。
+2. 前往本项目的 **[Releases 页面](https://github.com/OWNER/gtavi-radio-zh-android/releases)** 下载预构建资源包 `base_packs.zip`（包含 `radio`、`music`、`npc`），解压到仓库根目录的 `resources/` 文件夹下，保证目录结构如下：
+   ```text
+   resources/
+   └── apk_assets/
+       └── packs/
+           ├── radio/   (fp_index.bin, subtitles.sqlite, manifest.json)
+           ├── music/   (fp_index.bin, subtitles.sqlite, manifest.json)
+           └── npc/     (fp_index.bin, subtitles.sqlite, manifest.json)
+   ```
+   *(可选)* 若你本地已有原作者的 `GameSub` 完整包，也可以直接用 `tools/import_gamesub_pack.py` 与 `tools/build_police_pack.py` 一键生成上述资源及 `police_pack.zip`（详见 [DEV_GUIDE.md](DEV_GUIDE.md)）。
 
-### 第二步：编译 APK
+### 2. 编译 APK
+
+配置好 JDK 17、Android SDK 34、NDK `28.2.13676358` 与 CMake `3.31.6` 后执行：
 
 ```powershell
 $env:JAVA_HOME = "D:\Android\jdk-17"
@@ -53,14 +73,30 @@ $env:ANDROID_HOME = "D:\Android\sdk"
 D:\Android\gradle-8.5\bin\gradle.bat assembleDebug assembleRelease --no-daemon
 ```
 
-构建产物位置：
-- Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
-- Release APK：`app/build/outputs/apk/release/app-release.apk`
+编译产物位于：
+- `app/build/outputs/apk/debug/app-debug.apk`
+- `app/build/outputs/apk/release/app-release.apk`
 
-### 第三步：安装到设备（三星等支持应用分身的机型注意）
-
-为避免在双开用户空间生成重复图标，建议使用 `--user 0` 安装：
+### 3. 安装到手机
 
 ```powershell
+# 建议携带 --user 0，避免在支持应用分身的机型（如三星 One UI）上出现重复图标
 adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
 ```
+
+如需启用**警用电台 (`police`)**，从 Releases 下载 `police_pack.zip` 拷入手机后，在 App 右上角 **设置 → 外部扩展包** 中选择该 `.zip` 导入即可。
+
+---
+
+## ⭐ Star 统计
+
+如果这个副屏移植项目帮到了你，欢迎点个 **Star** 支持一下（也别忘了去给原作者的 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 点个 Star！）：
+
+[![Star History Chart](https://api.star-history.com/svg?repos=OWNER/gtavi-radio-zh-android&type=Date)](https://star-history.com/#OWNER/gtavi-radio-zh-android&Date)
+
+---
+
+## 📄 开源协议与致谢声明
+
+- 声学指纹与字幕资源格式遵循上游项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 的开源协议与署名要求。
+- 再次向 **liusihang**、**Veyra** 及所有参与字幕听译润色的贡献者致以最诚挚的感谢！
