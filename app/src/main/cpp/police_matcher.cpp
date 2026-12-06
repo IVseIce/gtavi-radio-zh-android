@@ -135,6 +135,28 @@ inline float dot_f32(const float* a, const float* b, size_t n) noexcept {
     return s;
 }
 
+// 2nd-order Butterworth high-pass at 650 Hz @ 11025 Hz (strips car engine roar < 650 Hz)
+void highpass_650(const float* in, size_t n, std::vector<float>& out) {
+    const double w0 = 2.0 * kPi * 650.0 / 11025.0;
+    const double cs = std::cos(w0);
+    const double alpha = std::sin(w0) / (2.0 * 0.7071067811865476);
+    const double a0 = 1.0 + alpha;
+    const double b0 = ((1.0 + cs) * 0.5) / a0;
+    const double b1 = (-(1.0 + cs)) / a0;
+    const double b2 = b0;
+    const double a1 = (-2.0 * cs) / a0;
+    const double a2 = (1.0 - alpha) / a0;
+    out.resize(n);
+    double z1 = 0.0, z2 = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const double x = static_cast<double>(in[i]);
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        out[i] = static_cast<float>(y);
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -602,9 +624,9 @@ PoliceMatcher::WvtCheck PoliceMatcher::verify_wvt1(
     std::sort(decoys.begin(), decoys.end());
     const double floor_val = std::max(0.015, 0.5 * (decoys[1] + decoys[2]));
 
-    // Tuned for mobile mic + DualSense controller speaker
-    const double min_corr = is_short ? 0.48 : 0.18;
-    const double min_ratio = is_short ? 3.5 : 2.5;
+    // Tuned for mobile mic + DualSense controller speaker + heavy engine noise
+    const double min_corr = is_short ? 0.44 : 0.14;
+    const double min_ratio = is_short ? 3.2 : 2.4;
     if (best_abs < min_corr || best_abs < min_ratio * floor_val) return res;
 
     res.ok = true;
@@ -771,6 +793,9 @@ MatchResult PoliceMatcher::match_window(
     if (candidates_.empty()) return best;
 
     filter_query_pcm(pcm, count, filtered_q_);
+    std::vector<float> q_hp650;
+    std::vector<float> ref_hp650;
+    bool hp650_ready = false;
     size_t q_spf_frames = 0;
     bool spf_extracted = false;
 
@@ -779,7 +804,16 @@ MatchResult PoliceMatcher::match_window(
         const std::vector<float>* ref = dct_.get(cand.track_n);
         if (!ref) continue;
 
-        const WvtCheck wvt = verify_wvt1(filtered_q_, *ref, cand.pos);
+        WvtCheck wvt = verify_wvt1(filtered_q_, *ref, cand.pos);
+        if (!wvt.ok) {
+            // Engine roar fallback: strip < 650 Hz on both query and reference
+            if (!hp650_ready) {
+                highpass_650(filtered_q_.data(), filtered_q_.size(), q_hp650);
+                hp650_ready = true;
+            }
+            highpass_650(ref->data(), ref->size(), ref_hp650);
+            wvt = verify_wvt1(q_hp650, ref_hp650, cand.pos);
+        }
         if (wvt.ok) {
             const double rank = cand.score + 4.0 * wvt.correlation;
             if (rank > best_rank) {

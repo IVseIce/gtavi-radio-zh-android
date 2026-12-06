@@ -135,7 +135,8 @@ public:
         uint32_t expected_lib,
         uint32_t expected_track, // 0 if none
         double expected_pos,
-        const MatchConfig& cfg);
+        const MatchConfig& cfg,
+        bool use_combined = false);
 
     /**
      * Stage-1 candidate nomination for PoliceMatcher using TargetExtractor('combined')

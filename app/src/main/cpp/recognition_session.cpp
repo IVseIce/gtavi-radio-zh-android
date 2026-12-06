@@ -289,6 +289,22 @@ StepSnapshot RecognitionSession::step(double now_sec) {
                     exp_pos,
                     match_cfg_);
             }
+
+            // Tier 4: Temporal/spectral whitening + 4-band stratified pruning (breaks through heavy engine roar)
+            if (!ev.discovery.valid && !ev.continuation.valid) {
+                extractor_.set_density(120.0);
+                ev = matcher_.match_window(
+                    indices_,
+                    extractor_,
+                    window_buf_.data(),
+                    window_len_,
+                    now_sec,
+                    exp_lib,
+                    has_exp ? exp_track : 0u,
+                    exp_pos,
+                    match_cfg_,
+                    true);
+            }
             extractor_.set_density(AudfprintExtractor::kDensity);
         }
     }

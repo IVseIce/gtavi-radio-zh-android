@@ -149,7 +149,8 @@ EvidenceResult MatcherWorkspace::match_window(
     uint32_t expected_lib,
     uint32_t expected_track,
     double expected_pos,
-    const MatchConfig& cfg) {
+    const MatchConfig& cfg,
+    bool use_combined) {
 
     EvidenceResult best_ev;
     if (indices.empty() || count < 512) return best_ev;
@@ -161,7 +162,11 @@ EvidenceResult MatcherWorkspace::match_window(
     q_unique_.clear();
     for (int shift : {0, cfg.hop / 2}) {
         if (count <= static_cast<size_t>(shift) + 512) continue;
-        extractor.extract(pcm + shift, count - static_cast<size_t>(shift), q_hashes_);
+        if (use_combined) {
+            extractor.extract_combined(pcm + shift, count - static_cast<size_t>(shift), q_hashes_);
+        } else {
+            extractor.extract(pcm + shift, count - static_cast<size_t>(shift), q_hashes_);
+        }
         for (const auto& ht : q_hashes_) {
             q_unique_.push_back(ht);
         }
