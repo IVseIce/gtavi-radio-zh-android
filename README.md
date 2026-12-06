@@ -8,8 +8,8 @@
 [![Core](https://img.shields.io/badge/Engine-C%2B%2B20%20NDK-00599C?logo=cplusplus&logoColor=white)](DEV_GUIDE.md)
 [![UI](https://img.shields.io/badge/UI-Jetpack%20Compose%20OLED-4285F4?logo=jetpackcompose&logoColor=white)](DEV_GUIDE.md)
 [![Upstream](https://img.shields.io/badge/Powered%20by-Veyra--LocalizationPlus-FF4D8D)](https://github.com/liusihang/Veyra-LocalizationPlus)
-[![GitHub Stars](https://img.shields.io/github/stars/OWNER/gtavi-radio-zh-android?style=social)](https://github.com/OWNER/gtavi-radio-zh-android/stargazers)
-[![GitHub Release](https://img.shields.io/github/v/release/OWNER/gtavi-radio-zh-android?color=blue)](https://github.com/OWNER/gtavi-radio-zh-android/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/cuicui-V5/gtavi-radio-zh-android?style=social)](https://github.com/cuicui-V5/gtavi-radio-zh-android/stargazers)
+[![GitHub Release](https://img.shields.io/github/v/release/cuicui-V5/gtavi-radio-zh-android?color=blue)](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases)
 
 </div>
 
@@ -49,10 +49,10 @@
 
 1. 克隆本项目代码：
    ```bash
-   git clone https://github.com/OWNER/gtavi-radio-zh-android.git
+   git clone https://github.com/cuicui-V5/gtavi-radio-zh-android.git
    cd gtavi-radio-zh-android
    ```
-2. 前往本项目的 **[Releases 页面](https://github.com/OWNER/gtavi-radio-zh-android/releases)** 下载预构建资源包 `base_packs.zip`（包含 `radio`、`music`、`npc`），解压到仓库根目录的 `resources/` 文件夹下，保证目录结构如下：
+2. 前往本项目的 **[Releases 页面](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases)** 下载预构建资源包 `base_packs.zip`（包含 `radio`、`music`、`npc`），解压到仓库根目录的 `resources/` 文件夹下，保证目录结构如下：
    ```text
    resources/
    └── apk_assets/
@@ -92,7 +92,7 @@ adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
 
 如果这个副屏移植项目帮到了你，欢迎点个 **Star** 支持一下（也别忘了去给原作者的 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 点个 Star！）：
 
-[![Star History Chart](https://api.star-history.com/svg?repos=OWNER/gtavi-radio-zh-android&type=Date)](https://star-history.com/#OWNER/gtavi-radio-zh-android&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=cuicui-V5/gtavi-radio-zh-android&type=Date)](https://star-history.com/#cuicui-V5/gtavi-radio-zh-android&Date)
 
 ---
 
