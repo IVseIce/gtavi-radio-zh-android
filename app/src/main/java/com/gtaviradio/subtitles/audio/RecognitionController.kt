@@ -76,6 +76,9 @@ class RecognitionController {
     private var lastMatchMs = 0f
     private var lastVotes = 0
     private var lastConfidence = 0f
+    private var monotonicLib = -1
+    private var monotonicTrack = -1
+    private var monotonicPos = 0.0
 
     fun loadPacks(packs: List<ResourcePackInfo>) {
         val sig = packs.joinToString(",") { "${it.id}:${it.edition}" }
@@ -244,16 +247,26 @@ class RecognitionController {
                         3 -> EngineState.LOST
                         else -> EngineState.SEARCHING
                     }
+                    val newTrackN = stepOut[1].toInt()
+                    val newPosSec = stepOut[2]
+                    val newLibIdx = stepOut[8].toInt()
                     synchronized(stateLock) {
+                        val sameLockedTrack = st == EngineState.LOCKED &&
+                            lastEngineState == EngineState.LOCKED &&
+                            newLibIdx == lastLibIndex &&
+                            newTrackN == lastTrackN
+                        val posChanged = kotlin.math.abs(newPosSec - lastPosSec) > 1e-4
                         lastEngineState = st
-                        lastTrackN = stepOut[1].toInt()
-                        lastPosSec = stepOut[2]
+                        lastTrackN = newTrackN
+                        lastPosSec = newPosSec
                         lastConfidence = stepOut[3].toFloat()
                         lastVotes = stepOut[4].toInt()
                         lastLevelDb = stepOut[5].toFloat()
                         lastMatchMs = stepOut[6].toFloat()
-                        lastLibIndex = stepOut[8].toInt()
-                        lastStampSec = nowSec
+                        lastLibIndex = newLibIdx
+                        if (!sameLockedTrack || posChanged) {
+                            lastStampSec = nowSec
+                        }
                     }
                     val intervalMs = if (policePack != null && currentSettings.enablePolice) 250L else 500L
                     nextStepMs += intervalMs
@@ -308,7 +321,18 @@ class RecognitionController {
         val packNames = loadedPacks.joinToString(" + ") { it.name }
         if (st == EngineState.LOCKED && trackN > 0 && repo != null) {
             val nowSec = SystemClock.elapsedRealtime() / 1000.0
-            val interpPos = posSec + (nowSec - stampSec) + (settings.syncOffsetMs / 1000.0)
+            var interpPos = posSec + (nowSec - stampSec) + (settings.syncOffsetMs / 1000.0)
+            if (libIdx == monotonicLib && trackN == monotonicTrack) {
+                if (interpPos < monotonicPos && (monotonicPos - interpPos) < 1.5) {
+                    interpPos = monotonicPos
+                } else {
+                    monotonicPos = interpPos
+                }
+            } else {
+                monotonicLib = libIdx
+                monotonicTrack = trackN
+                monotonicPos = interpPos
+            }
             val track = repo.getTrack(trackN)
             val cues = repo.getTrackCues(trackN)
             val activeIdx = repo.findActiveCueIndex(cues, interpPos)
