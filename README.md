@@ -1,5 +1,7 @@
 # GTAVI Radio Subtitles (Android 离线副屏版)
 
+> **开发者 / AI 助手文档**：完整的系统架构、二进制格式、C++20 识别管线、JNI 协议及踩坑记录请查阅 [DEV_GUIDE.md](DEV_GUIDE.md)。
+
 基于本地离线声学指纹识别（20-bit `audfprint` + `WVT1` DCT / `SPF1` 频谱校验）的 Android 横屏游戏音频双语字幕副屏应用。无需 PC 串流或云端 ASR，直接通过手机麦克风实时采集电视、音箱或游戏手柄外放音频，在本地零拷贝匹配并同步显示中英双语字幕（支持**电台节目 `radio`、电台音乐 `music`、路人对话 `npc` 以及可选的警用电台 `police`**）。
 
 ## 目录结构
