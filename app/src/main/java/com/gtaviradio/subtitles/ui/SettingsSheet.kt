@@ -1,0 +1,267 @@
+package com.gtaviradio.subtitles.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.gtaviradio.subtitles.data.LanguageMode
+import com.gtaviradio.subtitles.data.ResourcePackInfo
+import com.gtaviradio.subtitles.data.SubtitleSettings
+import kotlin.math.roundToInt
+
+private val PRESET_COLORS = listOf(
+    0xFFFFFFFFL, // Pure White
+    0xFFFFE082L, // Warm Yellow
+    0xFF80DEEAL, // Cyan
+    0xFFA5D6A7L, // Mint
+    0xFFFF80ABL  // Vice Pink
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    settings: SubtitleSettings,
+    packs: List<ResourcePackInfo>,
+    onUpdate: ((SubtitleSettings) -> SubtitleSettings) -> Unit,
+    onSelectPack: (ResourcePackInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF141821),
+        contentColor = Color.White
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "字幕与识别设置",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Spacer(Modifier.height(14.dp))
+
+            // Language mode
+            SectionLabel("显示语言")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LanguageMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.languageMode == mode,
+                        onClick = { onUpdate { it.copy(languageMode = mode) } },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // Font size
+            SliderRow(
+                label = "字体大小",
+                valueText = "${settings.fontSizeSp.roundToInt()} sp",
+                value = settings.fontSizeSp,
+                range = 16f..52f,
+                onChange = { v -> onUpdate { it.copy(fontSizeSp = v) } }
+            )
+
+            // Text color
+            SectionLabel("文字颜色")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PRESET_COLORS.forEach { argb ->
+                    val selected = settings.textColorArgb == argb
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) Color(0xFFFF4D8D) else Color.White.copy(alpha = 0.3f),
+                                shape = CircleShape
+                            )
+                            .clickable { onUpdate { it.copy(textColorArgb = argb) } }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // Background opacity
+            SliderRow(
+                label = "背景透明度",
+                valueText = "${(settings.bgOpacity * 100).roundToInt()}%",
+                value = settings.bgOpacity,
+                range = 0f..0.95f,
+                onChange = { v -> onUpdate { it.copy(bgOpacity = v) } }
+            )
+
+            // Vertical position
+            SliderRow(
+                label = "垂直位置 (上 → 下)",
+                valueText = "${(settings.verticalPosition * 100).roundToInt()}%",
+                value = settings.verticalPosition,
+                range = 0.15f..0.92f,
+                onChange = { v -> onUpdate { it.copy(verticalPosition = v) } }
+            )
+
+            // Horizontal margin
+            SliderRow(
+                label = "左右边距",
+                valueText = "${settings.horizontalMarginDp.roundToInt()} dp",
+                value = settings.horizontalMarginDp,
+                range = 16f..140f,
+                onChange = { v -> onUpdate { it.copy(horizontalMarginDp = v) } }
+            )
+
+            // Sync offset
+            SliderRow(
+                label = "时间轴微调偏移",
+                valueText = "${settings.syncOffsetMs} ms",
+                value = settings.syncOffsetMs.toFloat(),
+                range = -2000f..2000f,
+                onChange = { v -> onUpdate { it.copy(syncOffsetMs = (v / 50f).roundToInt() * 50) } }
+            )
+
+            // Silence threshold & mic gain
+            SliderRow(
+                label = "静音门限 (外放抗噪)",
+                valueText = "${settings.silenceDb.roundToInt()} dBFS",
+                value = settings.silenceDb,
+                range = -75f..-35f,
+                onChange = { v -> onUpdate { it.copy(silenceDb = v) } }
+            )
+
+            SliderRow(
+                label = "麦克风增益",
+                valueText = "${String.format("%.1f", settings.micGain)}x",
+                value = settings.micGain,
+                range = 0.3f..4.0f,
+                onChange = { v -> onUpdate { it.copy(micGain = v) } }
+            )
+
+            // Toggles
+            ToggleRow(
+                label = "文字描边阴影",
+                checked = settings.strokeEnabled,
+                onCheckedChange = { c -> onUpdate { it.copy(strokeEnabled = c) } }
+            )
+            ToggleRow(
+                label = "显示顶部电台状态栏",
+                checked = settings.showStatusPill,
+                onCheckedChange = { c -> onUpdate { it.copy(showStatusPill = c) } }
+            )
+
+            if (packs.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                SectionLabel("字幕资源库")
+                packs.forEach { pack ->
+                    val active = pack.id == settings.activePackId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) Color(0xFFFF4D8D).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
+                            .clickable { onSelectPack(pack) }
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(pack.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("版本 ${pack.edition} · ${pack.tracks} 条音轨", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                        }
+                        if (active) {
+                            Text("使用中", color = Color(0xFFFF4D8D), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        color = Color.White.copy(alpha = 0.7f),
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+            Text(valueText, color = Color(0xFFFF85B3), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.88f), fontSize = 14.sp)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

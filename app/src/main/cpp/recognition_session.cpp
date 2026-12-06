@@ -1,0 +1,155 @@
+#include "recognition_session.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace gamesub {
+
+RecognitionSession::RecognitionSession(std::shared_ptr<FpIndex> index, int input_sample_rate)
+    : index_(std::move(index)),
+      ring_(static_cast<size_t>(std::max(16000, input_sample_rate)) * 4), // 4s ring buffer
+      resampler_(input_sample_rate),
+      extractor_(kWindowSamples + 1024),
+      tracker_(tracker_cfg_) {
+    pop_buf_.resize(8192);
+    resampled_buf_.resize(8192);
+    window_buf_.resize(kWindowSamples, 0.0f);
+}
+
+void RecognitionSession::configure(double silence_db, int min_votes, double margin, double mic_gain) {
+    tracker_cfg_.silence_db = silence_db;
+    tracker_.set_config(tracker_cfg_);
+    match_cfg_.min_votes = std::max(3, min_votes);
+    match_cfg_.margin = std::max(1.05, margin);
+    mic_gain_.store(std::clamp(mic_gain, 0.1, 10.0), std::memory_order_relaxed);
+}
+
+void RecognitionSession::reset() {
+    ring_.clear();
+    resampler_.reset(resampler_.input_rate());
+    tracker_.reset();
+    window_len_ = 0;
+    std::fill(window_buf_.begin(), window_buf_.end(), 0.0f);
+}
+
+void RecognitionSession::push_pcm16(const int16_t* samples, size_t count) {
+    constexpr size_t kChunk = 1024;
+    float tmp[kChunk];
+    const float gain = static_cast<float>(mic_gain_.load(std::memory_order_relaxed)) / 32768.0f;
+    size_t offset = 0;
+    while (offset < count) {
+        const size_t n = std::min(kChunk, count - offset);
+        for (size_t i = 0; i < n; ++i) {
+            tmp[i] = static_cast<float>(samples[offset + i]) * gain;
+        }
+        ring_.push(tmp, n);
+        offset += n;
+    }
+}
+
+void RecognitionSession::push_float(const float* samples, size_t count) {
+    const float gain = static_cast<float>(mic_gain_.load(std::memory_order_relaxed));
+    if (std::abs(gain - 1.0f) < 1e-4f) {
+        ring_.push(samples, count);
+        return;
+    }
+    constexpr size_t kChunk = 1024;
+    float tmp[kChunk];
+    size_t offset = 0;
+    while (offset < count) {
+        const size_t n = std::min(kChunk, count - offset);
+        for (size_t i = 0; i < n; ++i) {
+            tmp[i] = samples[offset + i] * gain;
+        }
+        ring_.push(tmp, n);
+        offset += n;
+    }
+}
+
+double RecognitionSession::compute_tail_db() const noexcept {
+    if (window_len_ == 0) return -100.0;
+    const size_t tail_n = std::min<size_t>(window_len_, static_cast<size_t>(0.35 * kTargetRate));
+    const float* tail = &window_buf_[window_len_ - tail_n];
+    double sum_sq = 0.0;
+    for (size_t i = 0; i < tail_n; ++i) {
+        const double s = static_cast<double>(tail[i]);
+        sum_sq += s * s;
+    }
+    const double rms = std::sqrt(sum_sq / static_cast<double>(tail_n));
+    return 20.0 * std::log10(std::max(1e-5, rms));
+}
+
+StepSnapshot RecognitionSession::step(double now_sec) {
+    const auto t_start = std::chrono::steady_clock::now();
+
+    // Drain ring buffer and resample into sliding window
+    while (true) {
+        const size_t popped = ring_.pop(pop_buf_.data(), pop_buf_.size());
+        if (popped == 0) break;
+        const size_t out_n = resampler_.process(pop_buf_.data(), popped, resampled_buf_.data(), resampled_buf_.size());
+        if (out_n > 0) {
+            if (out_n >= kWindowSamples) {
+                std::memcpy(window_buf_.data(), &resampled_buf_[out_n - kWindowSamples], kWindowSamples * sizeof(float));
+                window_len_ = kWindowSamples;
+            } else if (window_len_ + out_n <= kWindowSamples) {
+                std::memcpy(&window_buf_[window_len_], resampled_buf_.data(), out_n * sizeof(float));
+                window_len_ += out_n;
+            } else {
+                const size_t shift = (window_len_ + out_n) - kWindowSamples;
+                const size_t keep = window_len_ - shift;
+                std::memmove(window_buf_.data(), &window_buf_[shift], keep * sizeof(float));
+                std::memcpy(&window_buf_[keep], resampled_buf_.data(), out_n * sizeof(float));
+                window_len_ = kWindowSamples;
+            }
+        }
+    }
+
+    StepSnapshot snap;
+    if (window_len_ < kWarmupSamples) {
+        snap.level_db = compute_tail_db();
+        snap.state = static_cast<int>(tracker_.current().state);
+        return snap;
+    }
+
+    const double level_db = compute_tail_db();
+    const bool silent = level_db < tracker_cfg_.silence_db;
+
+    EvidenceResult ev;
+    if (!silent) {
+        uint32_t exp_track = 0;
+        double exp_pos = 0.0;
+        const bool has_exp = tracker_.has_expected(now_sec, exp_track, exp_pos);
+        ev = matcher_.match_window(
+            *index_,
+            extractor_,
+            window_buf_.data(),
+            window_len_,
+            now_sec,
+            has_exp ? exp_track : 0u,
+            exp_pos,
+            match_cfg_);
+    }
+
+    uint32_t dur_track = 0;
+    if (ev.discovery.valid) dur_track = ev.discovery.track_n;
+    else if (ev.continuation.valid) dur_track = ev.continuation.track_n;
+    const double track_dur = dur_track > 0 ? index_->track_duration(dur_track) : 0.0;
+
+    const Timeline& line = tracker_.update(ev, now_sec, silent, track_dur);
+
+    const auto t_end = std::chrono::steady_clock::now();
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+
+    snap.state = static_cast<int>(line.state);
+    snap.track_n = line.track_n;
+    snap.pos_sec = line.pos;
+    snap.confidence = line.match.confidence;
+    snap.votes = static_cast<int>(line.match.matched_hashes);
+    snap.level_db = level_db;
+    snap.match_ms = elapsed_ms;
+    snap.revision = line.revision;
+    return snap;
+}
+
+} // namespace gamesub

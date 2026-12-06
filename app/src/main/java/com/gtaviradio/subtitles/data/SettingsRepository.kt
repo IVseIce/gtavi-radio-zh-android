@@ -1,0 +1,105 @@
+package com.gtaviradio.subtitles.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "subtitle_settings")
+
+enum class LanguageMode(val label: String) {
+    BILINGUAL("中英双语"),
+    ZH_ONLY("仅中文"),
+    EN_ONLY("仅原文")
+}
+
+data class SubtitleSettings(
+    val languageMode: LanguageMode = LanguageMode.BILINGUAL,
+    val fontSizeSp: Float = 28f,
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    val strokeEnabled: Boolean = true,
+    val bgOpacity: Float = 0.55f,
+    val verticalPosition: Float = 0.85f,
+    val horizontalMarginDp: Float = 48f,
+    val syncOffsetMs: Int = 0,
+    val silenceDb: Float = -60f,
+    val micGain: Float = 1.0f,
+    val showStatusPill: Boolean = true,
+    val activePackId: String = ResourcePackManager.DEFAULT_PACK_ID
+)
+
+class SettingsRepository(private val context: Context) {
+    private object Keys {
+        val LANGUAGE_MODE = stringPreferencesKey("language_mode")
+        val FONT_SIZE_SP = floatPreferencesKey("font_size_sp")
+        val TEXT_COLOR = longPreferencesKey("text_color")
+        val STROKE_ENABLED = booleanPreferencesKey("stroke_enabled")
+        val BG_OPACITY = floatPreferencesKey("bg_opacity")
+        val VERTICAL_POS = floatPreferencesKey("vertical_pos")
+        val HORIZONTAL_MARGIN = floatPreferencesKey("horizontal_margin")
+        val SYNC_OFFSET_MS = intPreferencesKey("sync_offset_ms")
+        val SILENCE_DB = floatPreferencesKey("silence_db")
+        val MIC_GAIN = floatPreferencesKey("mic_gain")
+        val SHOW_STATUS_PILL = booleanPreferencesKey("show_status_pill")
+        val ACTIVE_PACK_ID = stringPreferencesKey("active_pack_id")
+    }
+
+    val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
+        val modeName = p[Keys.LANGUAGE_MODE] ?: LanguageMode.BILINGUAL.name
+        val mode = runCatching { LanguageMode.valueOf(modeName) }.getOrDefault(LanguageMode.BILINGUAL)
+        SubtitleSettings(
+            languageMode = mode,
+            fontSizeSp = p[Keys.FONT_SIZE_SP] ?: 28f,
+            textColorArgb = p[Keys.TEXT_COLOR] ?: 0xFFFFFFFFL,
+            strokeEnabled = p[Keys.STROKE_ENABLED] ?: true,
+            bgOpacity = p[Keys.BG_OPACITY] ?: 0.55f,
+            verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
+            horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
+            syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
+            silenceDb = p[Keys.SILENCE_DB] ?: -60f,
+            micGain = p[Keys.MIC_GAIN] ?: 1.0f,
+            showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
+            activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
+        )
+    }
+
+    suspend fun update(transform: (SubtitleSettings) -> SubtitleSettings) {
+        context.dataStore.edit { p ->
+            val current = SubtitleSettings(
+                languageMode = runCatching {
+                    LanguageMode.valueOf(p[Keys.LANGUAGE_MODE] ?: LanguageMode.BILINGUAL.name)
+                }.getOrDefault(LanguageMode.BILINGUAL),
+                fontSizeSp = p[Keys.FONT_SIZE_SP] ?: 28f,
+                textColorArgb = p[Keys.TEXT_COLOR] ?: 0xFFFFFFFFL,
+                strokeEnabled = p[Keys.STROKE_ENABLED] ?: true,
+                bgOpacity = p[Keys.BG_OPACITY] ?: 0.55f,
+                verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
+                horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
+                syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
+                silenceDb = p[Keys.SILENCE_DB] ?: -60f,
+                micGain = p[Keys.MIC_GAIN] ?: 1.0f,
+                showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
+                activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
+            )
+            val next = transform(current)
+            p[Keys.LANGUAGE_MODE] = next.languageMode.name
+            p[Keys.FONT_SIZE_SP] = next.fontSizeSp
+            p[Keys.TEXT_COLOR] = next.textColorArgb
+            p[Keys.STROKE_ENABLED] = next.strokeEnabled
+            p[Keys.BG_OPACITY] = next.bgOpacity
+            p[Keys.VERTICAL_POS] = next.verticalPosition
+            p[Keys.HORIZONTAL_MARGIN] = next.horizontalMarginDp
+            p[Keys.SYNC_OFFSET_MS] = next.syncOffsetMs
+            p[Keys.SILENCE_DB] = next.silenceDb
+            p[Keys.MIC_GAIN] = next.micGain
+            p[Keys.SHOW_STATUS_PILL] = next.showStatusPill
+            p[Keys.ACTIVE_PACK_ID] = next.activePackId
+        }
+    }
+}
