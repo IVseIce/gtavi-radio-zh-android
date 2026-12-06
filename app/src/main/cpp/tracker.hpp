@@ -16,13 +16,13 @@ enum class TrackerState : int {
 
 struct TrackerConfig {
     double interval = 0.5;
-    double coast = 8.0;        // 8.0s anti-dropout hold for noisy/typing gaps
+    double coast = 12.0;       // 12.0s anti-dropout hold for heavy game SFX/gunfights
     double silence_db = -70.0;
     int confirm = 2;
     double jump = 0.65;
     double slew = 0.07;
     double track_error = 0.24;
-    double track_memory = 8.0;
+    double track_memory = 12.0;
 };
 
 struct Timeline {

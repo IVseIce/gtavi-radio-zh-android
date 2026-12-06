@@ -332,8 +332,11 @@ EvidenceResult MatcherWorkspace::match_window(
     if (!ranked_.empty()) {
         const uint32_t best = ranked_[0].distinct_hashes;
         const uint32_t second = ranked_.size() > 1 ? ranked_[1].distinct_hashes : 0;
-        if (best >= static_cast<uint32_t>(cfg.min_votes) &&
-            static_cast<double>(best) >= cfg.margin * static_cast<double>(std::max<uint32_t>(1, second))) {
+        const bool normal_accept = best >= static_cast<uint32_t>(cfg.min_votes) &&
+            static_cast<double>(best) >= cfg.margin * static_cast<double>(std::max<uint32_t>(1, second));
+        const bool noisy_accept = best >= 7 &&
+            static_cast<double>(best) >= 2.0 * static_cast<double>(std::max<uint32_t>(1, second));
+        if (normal_accept || noisy_accept) {
             const double conf = std::min(1.0, static_cast<double>(best) / (2.0 * cfg.min_votes)) *
                                 (1.0 - static_cast<double>(second) / static_cast<double>(std::max<uint32_t>(1, best)));
             ev.discovery = {true, ranked_[0].track_n, ranked_[0].pos, end_time, conf, best, second, ranked_[0].age};

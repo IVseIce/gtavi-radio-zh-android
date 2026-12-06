@@ -13,6 +13,80 @@
 
 namespace gamesub {
 
+namespace {
+struct Biquad {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    double z1 = 0, z2 = 0;
+
+    static Biquad highpass(double sr, double fc, double q = 0.70710678) {
+        const double w0 = 2.0 * 3.14159265358979323846 * fc / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double alpha = sw / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        return {
+            (1.0 + cw) * 0.5 / a0,
+            -(1.0 + cw) / a0,
+            (1.0 + cw) * 0.5 / a0,
+            (-2.0 * cw) / a0,
+            (1.0 - alpha) / a0,
+            0.0, 0.0
+        };
+    }
+
+    static Biquad lowpass(double sr, double fc, double q = 0.70710678) {
+        const double w0 = 2.0 * 3.14159265358979323846 * fc / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double alpha = sw / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        return {
+            (1.0 - cw) * 0.5 / a0,
+            (1.0 - cw) / a0,
+            (1.0 - cw) * 0.5 / a0,
+            (-2.0 * cw) / a0,
+            (1.0 - alpha) / a0,
+            0.0, 0.0
+        };
+    }
+
+    void process(float* buf, size_t n) noexcept {
+        for (size_t i = 0; i < n; ++i) {
+            const double x = static_cast<double>(buf[i]);
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            buf[i] = static_cast<float>(y);
+        }
+    }
+};
+
+void suppress_impulses(float* buf, size_t n, float thresh_mult, float cap_mult) {
+    constexpr size_t kFrame = 256;
+    const size_t n_frames = n / kFrame;
+    if (n_frames < 8) return;
+    std::vector<float> rms_list(n_frames);
+    for (size_t fi = 0; fi < n_frames; ++fi) {
+        const float* p = &buf[fi * kFrame];
+        float ss = 0.0f;
+        for (size_t j = 0; j < kFrame; ++j) ss += p[j] * p[j];
+        rms_list[fi] = std::sqrt(ss / static_cast<float>(kFrame));
+    }
+    std::vector<float> sorted_rms = rms_list;
+    std::nth_element(sorted_rms.begin(), sorted_rms.begin() + n_frames / 2, sorted_rms.end());
+    const float med = sorted_rms[n_frames / 2];
+    if (med > 1e-4f) {
+        const float thresh = med * thresh_mult;
+        const float cap = med * cap_mult;
+        for (size_t fi = 0; fi < n_frames; ++fi) {
+            if (rms_list[fi] > thresh) {
+                const float scale = cap / rms_list[fi];
+                float* p = &buf[fi * kFrame];
+                for (size_t j = 0; j < kFrame; ++j) p[j] *= scale;
+            }
+        }
+    }
+}
+} // namespace
+
 RecognitionSession::RecognitionSession(std::shared_ptr<FpIndex> index, int input_sample_rate)
     : index_(std::move(index)),
       ring_(static_cast<size_t>(std::max(16000, input_sample_rate)) * 4), // 4s ring buffer
@@ -129,33 +203,9 @@ StepSnapshot RecognitionSession::step(double now_sec) {
 
     EvidenceResult ev;
     if (!silent) {
-        // Suppress sharp transient clicks (e.g. keyboard typing) per 256-sample frame
+        // Tier 1: Click-suppressed full band (density = 70)
         std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
-        constexpr size_t kFrame = 256;
-        const size_t n_frames = window_len_ / kFrame;
-        if (n_frames >= 8) {
-            std::vector<float> rms_list(n_frames);
-            for (size_t fi = 0; fi < n_frames; ++fi) {
-                const float* p = &clean_buf_[fi * kFrame];
-                float ss = 0.0f;
-                for (size_t j = 0; j < kFrame; ++j) ss += p[j] * p[j];
-                rms_list[fi] = std::sqrt(ss / static_cast<float>(kFrame));
-            }
-            std::vector<float> sorted_rms = rms_list;
-            std::nth_element(sorted_rms.begin(), sorted_rms.begin() + n_frames / 2, sorted_rms.end());
-            const float med = sorted_rms[n_frames / 2];
-            if (med > 1e-4f) {
-                const float thresh = med * 3.5f;
-                const float cap = med * 3.0f;
-                for (size_t fi = 0; fi < n_frames; ++fi) {
-                    if (rms_list[fi] > thresh) {
-                        const float scale = cap / rms_list[fi];
-                        float* p = &clean_buf_[fi * kFrame];
-                        for (size_t j = 0; j < kFrame; ++j) p[j] *= scale;
-                    }
-                }
-            }
-        }
+        suppress_impulses(clean_buf_.data(), window_len_, 3.5f, 3.0f);
 
         extractor_.set_density(AudfprintExtractor::kDensity);
         ev = matcher_.match_window(
@@ -168,9 +218,12 @@ StepSnapshot RecognitionSession::step(double now_sec) {
             exp_pos,
             match_cfg_);
 
-        // Second-pass higher-density rescue for quiet/distant speaker-to-mic capture
+        // Tier 2: 200 Hz HPF (strips car engine rumble / sub-bass) + tighter impulse clamp + density 120
         if (!ev.discovery.valid && !ev.continuation.valid) {
-            extractor_.set_density(110.0);
+            std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
+            Biquad::highpass(kTargetRate, 200.0).process(clean_buf_.data(), window_len_);
+            suppress_impulses(clean_buf_.data(), window_len_, 2.8f, 2.5f);
+            extractor_.set_density(120.0);
             ev = matcher_.match_window(
                 *index_,
                 extractor_,
@@ -180,8 +233,26 @@ StepSnapshot RecognitionSession::step(double now_sec) {
                 has_exp ? exp_track : 0u,
                 exp_pos,
                 match_cfg_);
-            extractor_.set_density(AudfprintExtractor::kDensity);
         }
+
+        // Tier 3: 300-3400 Hz Speech Band-Pass (isolates radio dialogue from engine + tire screech/sirens)
+        if (!ev.discovery.valid && !ev.continuation.valid) {
+            std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
+            Biquad::highpass(kTargetRate, 300.0).process(clean_buf_.data(), window_len_);
+            Biquad::lowpass(kTargetRate, 3400.0).process(clean_buf_.data(), window_len_);
+            suppress_impulses(clean_buf_.data(), window_len_, 2.5f, 2.2f);
+            extractor_.set_density(140.0);
+            ev = matcher_.match_window(
+                *index_,
+                extractor_,
+                clean_buf_.data(),
+                window_len_,
+                now_sec,
+                has_exp ? exp_track : 0u,
+                exp_pos,
+                match_cfg_);
+        }
+        extractor_.set_density(AudfprintExtractor::kDensity);
     }
 
     uint32_t dur_track = 0;
