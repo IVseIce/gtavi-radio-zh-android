@@ -32,7 +32,11 @@ void BroadcastTracker::lock(const MatchResult& m, double pos, double now, double
     line_.track_n = m.track_n;
     line_.pos = pos;
     line_.stamp = now;
-    line_.expires = now + cfg_.coast - m.evidence_age;
+    const double remaining = (track_duration > 0.0) ? std::max(0.0, track_duration - pos) : cfg_.coast;
+    const double effective_coast = (track_duration > 0.0 && track_duration < 15.0)
+        ? std::min(cfg_.coast, remaining + 1.5)
+        : cfg_.coast;
+    line_.expires = now + effective_coast - m.evidence_age;
     line_.match = m;
     line_.revision = revision_;
     line_.source_end = (track_duration > 0.0) ? (now + track_duration - pos) : 1e18;
@@ -76,9 +80,10 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
     const bool expected = has_expected(now, exp_lib, exp_track, projected);
 
     MatchResult m = ev.discovery;
-    if (m.valid && has_anchor_ && now > anchor_.source_end &&
+    if (m.valid && has_anchor_ && now > anchor_.source_end - 0.1 &&
         m.lib_index == anchor_.lib_index && m.track_n == anchor_.track_n &&
-        std::abs(m.offset_seconds - anchor_.pos - (now - anchor_.stamp)) < cfg_.track_error) {
+        ((now - anchor_.source_end) < 2.5 ||
+         std::abs(m.offset_seconds - anchor_.pos - (now - anchor_.stamp)) < cfg_.track_error)) {
         m.valid = false;
     }
 

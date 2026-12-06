@@ -59,6 +59,7 @@ class RecognitionController {
     @Volatile private var sessionHandle: Long = 0L
     @Volatile private var subtitleRepos: List<SubtitleRepository> = emptyList()
     @Volatile private var loadedPacks: List<ResourcePackInfo> = emptyList()
+    @Volatile private var loadedSignature: String = ""
     @Volatile private var policePack: ResourcePackInfo? = null
     @Volatile private var policeLibIndex: Int = -1
     @Volatile private var policeDurations: DoubleArray? = null
@@ -77,8 +78,13 @@ class RecognitionController {
     private var lastConfidence = 0f
 
     fun loadPacks(packs: List<ResourcePackInfo>) {
+        val sig = packs.joinToString(",") { "${it.id}:${it.edition}" }
+        if (sig.isNotEmpty() && sig == loadedSignature) {
+            return
+        }
         stop()
         synchronized(this) {
+            loadedSignature = sig
             closeResources()
             if (packs.isEmpty()) {
                 _uiState.value = _uiState.value.copy(
@@ -250,7 +256,10 @@ class RecognitionController {
                         lastStampSec = nowSec
                     }
                     val intervalMs = if (policePack != null && currentSettings.enablePolice) 250L else 500L
-                    nextStepMs = nowMs + intervalMs
+                    nextStepMs += intervalMs
+                    if (nextStepMs <= nowMs) {
+                        nextStepMs = nowMs + intervalMs
+                    }
                 }
 
                 publishUiTick()

@@ -26,6 +26,10 @@ class ResourcePackManager(private val context: Context) {
     }
 
     fun ensureAllDefaultPacksExtracted(onProgress: ((String) -> Unit)? = null): List<ResourcePackInfo> {
+        val legacyDir = File(packsRoot, "gtavi-radio-chs")
+        if (legacyDir.exists()) {
+            legacyDir.deleteRecursively()
+        }
         val result = mutableListOf<ResourcePackInfo>()
         for (packId in BUNDLED_PACK_IDS) {
             val targetDir = File(packsRoot, packId)
@@ -57,7 +61,7 @@ class ResourcePackManager(private val context: Context) {
     fun listInstalledPacks(): List<ResourcePackInfo> {
         val dirs = packsRoot.listFiles { f -> f.isDirectory && !f.name.endsWith(".tmp") } ?: return emptyList()
         val order = mapOf("radio" to 0, "music" to 1, "npc" to 2, "police" to 3)
-        return dirs.mapNotNull { loadPack(it) }.sortedBy { order[it.id] ?: 99 }
+        return dirs.filter { it.name in order }.mapNotNull { loadPack(it) }.sortedBy { order[it.id] ?: 99 }
     }
 
     private fun loadPack(dir: File): ResourcePackInfo? {
