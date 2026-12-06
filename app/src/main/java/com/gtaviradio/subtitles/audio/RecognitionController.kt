@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import com.gtaviradio.subtitles.data.ResourcePackInfo
 import com.gtaviradio.subtitles.data.SubtitleRepository
 import com.gtaviradio.subtitles.data.SubtitleSettings
@@ -278,8 +279,8 @@ class RecognitionController {
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(): Pair<AudioRecord, Int>? {
         val sources = listOf(
-            MediaRecorder.AudioSource.UNPROCESSED,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.UNPROCESSED,
             MediaRecorder.AudioSource.MIC
         )
         val rates = listOf(48000, 16000, 44100)
@@ -301,6 +302,7 @@ class RecognitionController {
                         bufSize
                     )
                     if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                        Log.i("GameSub", "AudioRecord initialized: source=$src rate=$rate bufBytes=$bufSize")
                         return rec to rate
                     }
                     rec.release()

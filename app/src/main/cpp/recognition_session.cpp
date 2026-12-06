@@ -4,6 +4,13 @@
 #include <cmath>
 #include <cstring>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GameSubNative", __VA_ARGS__)
+#else
+#define LOGI(...) ((void)0)
+#endif
+
 namespace gamesub {
 
 RecognitionSession::RecognitionSession(std::shared_ptr<FpIndex> index, int input_sample_rate)
@@ -115,11 +122,13 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     const double level_db = compute_tail_db();
     const bool silent = level_db < tracker_cfg_.silence_db;
 
+    uint32_t exp_track = 0;
+    double exp_pos = 0.0;
+    const bool has_exp = tracker_.has_expected(now_sec, exp_track, exp_pos);
+
     EvidenceResult ev;
     if (!silent) {
-        uint32_t exp_track = 0;
-        double exp_pos = 0.0;
-        const bool has_exp = tracker_.has_expected(now_sec, exp_track, exp_pos);
+        extractor_.set_density(AudfprintExtractor::kDensity);
         ev = matcher_.match_window(
             *index_,
             extractor_,
@@ -129,6 +138,21 @@ StepSnapshot RecognitionSession::step(double now_sec) {
             has_exp ? exp_track : 0u,
             exp_pos,
             match_cfg_);
+
+        // Second-pass higher-density rescue for quiet/distant speaker-to-mic capture
+        if (!ev.discovery.valid && !ev.continuation.valid) {
+            extractor_.set_density(110.0);
+            ev = matcher_.match_window(
+                *index_,
+                extractor_,
+                window_buf_.data(),
+                window_len_,
+                now_sec,
+                has_exp ? exp_track : 0u,
+                exp_pos,
+                match_cfg_);
+            extractor_.set_density(AudfprintExtractor::kDensity);
+        }
     }
 
     uint32_t dur_track = 0;
@@ -136,10 +160,18 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     else if (ev.continuation.valid) dur_track = ev.continuation.track_n;
     const double track_dur = dur_track > 0 ? index_->track_duration(dur_track) : 0.0;
 
+    const int old_state = static_cast<int>(tracker_.current().state);
     const Timeline& line = tracker_.update(ev, now_sec, silent, track_dur);
 
     const auto t_end = std::chrono::steady_clock::now();
     const double elapsed_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+
+    LOGI("step win=%zu db=%.1f silent=%d exp=(%d,t=%u,p=%.2f) disc=(%d,t=%u,p=%.2f,v=%u/%u,age=%.2f) cont=(%d,t=%u,p=%.2f,v=%u,age=%.2f) st=%d->%d t=%u p=%.2f ms=%.1f",
+         window_len_, level_db, silent ? 1 : 0,
+         has_exp ? 1 : 0, exp_track, exp_pos,
+         ev.discovery.valid ? 1 : 0, ev.discovery.track_n, ev.discovery.offset_seconds, ev.discovery.matched_hashes, ev.discovery.runner_up, ev.discovery.evidence_age,
+         ev.continuation.valid ? 1 : 0, ev.continuation.track_n, ev.continuation.offset_seconds, ev.continuation.matched_hashes, ev.continuation.evidence_age,
+         old_state, static_cast<int>(line.state), line.track_n, line.pos, elapsed_ms);
 
     snap.state = static_cast<int>(line.state);
     snap.track_n = line.track_n;

@@ -28,8 +28,8 @@ data class SubtitleSettings(
     val verticalPosition: Float = 0.85f,
     val horizontalMarginDp: Float = 48f,
     val syncOffsetMs: Int = 0,
-    val silenceDb: Float = -60f,
-    val micGain: Float = 1.0f,
+    val silenceDb: Float = -70f,
+    val micGain: Float = 2.5f,
     val showStatusPill: Boolean = true,
     val activePackId: String = ResourcePackManager.DEFAULT_PACK_ID
 )
@@ -62,8 +62,8 @@ class SettingsRepository(private val context: Context) {
             verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
             horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
             syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
-            silenceDb = p[Keys.SILENCE_DB] ?: -60f,
-            micGain = p[Keys.MIC_GAIN] ?: 1.0f,
+            silenceDb = p[Keys.SILENCE_DB] ?: -70f,
+            micGain = p[Keys.MIC_GAIN] ?: 2.5f,
             showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
             activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
         )
@@ -82,8 +82,8 @@ class SettingsRepository(private val context: Context) {
                 verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
                 horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
                 syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
-                silenceDb = p[Keys.SILENCE_DB] ?: -60f,
-                micGain = p[Keys.MIC_GAIN] ?: 1.0f,
+                silenceDb = p[Keys.SILENCE_DB] ?: -70f,
+                micGain = p[Keys.MIC_GAIN] ?: 2.5f,
                 showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
                 activePackId = p[Keys.ACTIVE_PACK_ID] ?: ResourcePackManager.DEFAULT_PACK_ID
             )

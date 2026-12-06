@@ -159,7 +159,7 @@ fun SettingsSheet(
                 label = "静音门限 (外放抗噪)",
                 valueText = "${settings.silenceDb.roundToInt()} dBFS",
                 value = settings.silenceDb,
-                range = -75f..-35f,
+                range = -85f..-35f,
                 onChange = { v -> onUpdate { it.copy(silenceDb = v) } }
             )
 
@@ -167,7 +167,7 @@ fun SettingsSheet(
                 label = "麦克风增益",
                 valueText = "${String.format("%.1f", settings.micGain)}x",
                 value = settings.micGain,
-                range = 0.3f..4.0f,
+                range = 0.5f..8.0f,
                 onChange = { v -> onUpdate { it.copy(micGain = v) } }
             )
 

@@ -44,7 +44,9 @@ public:
     static constexpr int kMinDt = 2;
     static constexpr int kTargetDt = 63;
 
-    explicit AudfprintExtractor(size_t max_samples = 11025 * 4);
+    explicit AudfprintExtractor(size_t max_samples = 11025 * 4, double density = kDensity);
+
+    void set_density(double density) noexcept;
 
     /**
      * Extract 20-bit (hash, frame_time) pairs from `pcm[0..count)`.

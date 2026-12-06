@@ -12,6 +12,7 @@ void BroadcastTracker::reset() {
     has_candidate_ = false;
     candidate_ = {};
     hits_ = 0;
+    silent_streak_ = 0;
 }
 
 bool BroadcastTracker::has_expected(double now, uint32_t& out_track, double& out_pos) const noexcept {
@@ -43,6 +44,11 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
     const Timeline old = line_;
 
     if (silent) {
+        ++silent_streak_;
+        // Brief pause (<1.0s) while LOCKED should coast instead of immediately dropping display
+        if (old.state == TrackerState::LOCKED && silent_streak_ < 2 && now < old.expires) {
+            return line_;
+        }
         // BroadcastSpeechTracker: silence invalidates display, retains anchor for quick local re-verify
         uint32_t exp_t = 0;
         double exp_p = 0.0;
@@ -61,6 +67,7 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
         }
         return line_;
     }
+    silent_streak_ = 0;
 
     uint32_t exp_track = 0;
     double projected = 0.0;

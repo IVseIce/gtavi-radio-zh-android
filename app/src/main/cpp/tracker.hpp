@@ -16,8 +16,8 @@ enum class TrackerState : int {
 
 struct TrackerConfig {
     double interval = 0.5;
-    double coast = 1.3;        // 0.8 + 0.5 for BroadcastSpeechTracker
-    double silence_db = -65.0;
+    double coast = 2.0;        // 2.0s anti-dropout hold for far-field mic
+    double silence_db = -70.0;
     int confirm = 2;
     double jump = 0.65;
     double slew = 0.07;
@@ -59,6 +59,7 @@ private:
     bool has_candidate_ = false;
     MatchResult candidate_{};
     int hits_ = 0;
+    int silent_streak_ = 0;
     int revision_ = 0;
 
     void lock(const MatchResult& m, double pos, double now, double track_duration);

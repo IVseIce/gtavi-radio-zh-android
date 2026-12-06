@@ -10,7 +10,7 @@ namespace {
 constexpr double kPi = 3.1415926535897932384626433832795;
 }
 
-AudfprintExtractor::AudfprintExtractor(size_t max_samples) {
+AudfprintExtractor::AudfprintExtractor(size_t max_samples, double density) {
     // np.hanning(514)[1:-1]
     for (int i = 0; i < kNfft; ++i) {
         hann_[i] = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(i + 1) / static_cast<double>(kNfft + 1)));
@@ -26,8 +26,7 @@ AudfprintExtractor::AudfprintExtractor(size_t max_samples) {
         const double d = static_cast<double>(k - kBins) / kFsd;
         gaussian_[k] = std::exp(-0.5 * d * d);
     }
-    // a_dec = 1 - 0.01 * (density * sqrt(n_hop / 352.8) / 35)
-    a_dec_ = 1.0 - 0.01 * (kDensity * std::sqrt(static_cast<double>(kHop) / 352.8) / 35.0);
+    set_density(density);
 
     const size_t max_padded = max_samples + kNfft;
     const size_t max_cols = 1 + (max_padded - kNfft) / kHop;
@@ -38,6 +37,10 @@ AudfprintExtractor::AudfprintExtractor(size_t max_samples) {
     col_cands_.reserve(kBins);
     peak_list_.reserve(max_cols * kMaxPksPerFrame);
     peaks_at_col_.resize(max_cols);
+}
+
+void AudfprintExtractor::set_density(double density) noexcept {
+    a_dec_ = 1.0 - 0.01 * (density * std::sqrt(static_cast<double>(kHop) / 352.8) / 35.0);
 }
 
 void AudfprintExtractor::fft512(std::array<double, kNfft>& re, std::array<double, kNfft>& im) const noexcept {
