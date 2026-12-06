@@ -51,19 +51,20 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCloseIndex(
 JNIEXPORT jlong JNICALL
 Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCreateSession(
     JNIEnv* env, jobject /*thiz*/, jlongArray jindex_handles, jint input_sample_rate) {
-    if (!jindex_handles) return 0;
-    const jsize len = env->GetArrayLength(jindex_handles);
-    if (len <= 0) return 0;
-    std::vector<jlong> handles(static_cast<size_t>(len));
-    env->GetLongArrayRegion(jindex_handles, 0, len, handles.data());
     std::vector<std::shared_ptr<gamesub::FpIndex>> indices;
-    indices.reserve(static_cast<size_t>(len));
-    for (jlong h : handles) {
-        if (h) {
-            indices.push_back(*reinterpret_cast<IndexHandle*>(h));
+    if (jindex_handles) {
+        const jsize len = env->GetArrayLength(jindex_handles);
+        if (len > 0) {
+            std::vector<jlong> handles(static_cast<size_t>(len));
+            env->GetLongArrayRegion(jindex_handles, 0, len, handles.data());
+            indices.reserve(static_cast<size_t>(len));
+            for (jlong h : handles) {
+                if (h) {
+                    indices.push_back(*reinterpret_cast<IndexHandle*>(h));
+                }
+            }
         }
     }
-    if (indices.empty()) return 0;
     auto* sess = new gamesub::RecognitionSession(std::move(indices), static_cast<int>(input_sample_rate));
     return reinterpret_cast<jlong>(sess);
 }
@@ -81,6 +82,39 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeConfigure(
     if (!session_handle) return;
     auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
     sess->configure(silence_db, min_votes, margin, mic_gain);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeAttachPolicePack(
+    JNIEnv* env, jobject /*thiz*/, jlong session_handle,
+    jstring jfp_path, jstring jpack_dir, jdoubleArray jdurations, jint police_lib_index) {
+    if (!session_handle || !jfp_path || !jpack_dir || !jdurations) return JNI_FALSE;
+    auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
+    const char* fp_path = env->GetStringUTFChars(jfp_path, nullptr);
+    const char* pack_dir = env->GetStringUTFChars(jpack_dir, nullptr);
+    const jsize len = env->GetArrayLength(jdurations);
+    std::vector<double> durs(static_cast<size_t>(len));
+    env->GetDoubleArrayRegion(jdurations, 0, len, durs.data());
+    std::string err;
+    const bool ok = sess->attach_police(
+        fp_path ? fp_path : "",
+        pack_dir ? pack_dir : "",
+        durs,
+        static_cast<uint32_t>(police_lib_index),
+        err);
+    if (fp_path) env->ReleaseStringUTFChars(jfp_path, fp_path);
+    if (pack_dir) env->ReleaseStringUTFChars(jpack_dir, pack_dir);
+    if (!ok) {
+        LOGE("nativeAttachPolicePack failed: %s", err.c_str());
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeSetPoliceEnabled(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong session_handle, jboolean enabled) {
+    if (!session_handle) return;
+    reinterpret_cast<gamesub::RecognitionSession*>(session_handle)->set_police_enabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

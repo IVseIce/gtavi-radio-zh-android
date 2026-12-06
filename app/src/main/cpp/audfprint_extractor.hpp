@@ -55,6 +55,13 @@ public:
      */
     void extract(const float* pcm, size_t count, std::vector<HashTime>& out_hashes);
 
+    /**
+     * Port of Veyra-LocalizationPlus TargetExtractor('combined'):
+     * temporal median whitening + spectral Gaussian whitening + voice-band prior
+     * + 4-band stratified peak pruning for noisy / low-volume police radio.
+     */
+    void extract_combined(const float* pcm, size_t count, std::vector<HashTime>& out_hashes);
+
 private:
     struct Peak {
         int32_t col;
@@ -70,6 +77,8 @@ private:
     // Reusable scratch buffers
     std::vector<float> padded_;
     std::vector<double> sgram_;     // [kBins * max_cols], row-major: bin * cols + col
+    std::vector<double> row_scratch_;
+    std::vector<double> col_scratch_;
     std::vector<uint8_t> peaks_;    // [kBins * max_cols]
     std::vector<double> sthresh_;   // [kBins]
     std::vector<std::pair<double, int>> col_cands_;
@@ -77,7 +86,10 @@ private:
     std::vector<std::vector<int>> peaks_at_col_;
 
     void fft512(std::array<double, kNfft>& re, std::array<double, kNfft>& im) const noexcept;
-    void spread_peaks_vec(const double* vec, double* out_thresh) const noexcept;
+    void spread_peaks_vec(const double* vec, int bin_start, int bin_end, double* out_thresh) const noexcept;
+    void prune_band(int bin_start, int bin_end, size_t cols);
+    bool compute_log_sgram(const float* pcm, size_t count, size_t& out_cols);
+    void collect_hashes(size_t cols, std::vector<HashTime>& out_hashes);
 };
 
 } // namespace gamesub

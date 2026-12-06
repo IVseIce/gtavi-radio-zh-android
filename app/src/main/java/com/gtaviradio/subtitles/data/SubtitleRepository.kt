@@ -28,6 +28,12 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
         SQLiteDatabase.OPEN_READONLY
     )
 
+    private val hasCanonSchema: Boolean = runCatching {
+        db.rawQuery("SELECT 1 FROM pragma_table_info('tracks') WHERE name='canon_id'", null).use { c ->
+            c.moveToFirst()
+        }
+    }.getOrDefault(false)
+
     private var cachedTrackN: Int = -1
     private var cachedTrackInfo: TrackInfo? = null
     private var cachedCues: List<SubtitleCue> = emptyList()
@@ -93,37 +99,75 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
 
     private fun loadTrackAndCues(n: Int) {
         var info: TrackInfo? = null
-        db.rawQuery(
-            "SELECT n, id, title, duration, station_zh, station_en, category FROM tracks WHERE n=?",
-            arrayOf(n.toString())
-        ).use { c ->
-            if (c.moveToFirst()) {
-                info = TrackInfo(
-                    n = c.getInt(0),
-                    id = c.getString(1) ?: "",
-                    title = c.getString(2) ?: "",
-                    duration = c.getDouble(3),
-                    stationZh = c.getString(4) ?: "",
-                    stationEn = c.getString(5) ?: "",
-                    category = c.getString(6) ?: ""
-                )
-            }
-        }
         val list = ArrayList<SubtitleCue>(64)
-        db.rawQuery(
-            "SELECT a, b, src, zh, speaker FROM cue WHERE n=? ORDER BY a",
-            arrayOf(n.toString())
-        ).use { c ->
-            while (c.moveToNext()) {
-                list.add(
-                    SubtitleCue(
-                        startSec = c.getDouble(0),
-                        endSec = c.getDouble(1),
-                        srcText = c.getString(2) ?: "",
-                        zhText = c.getString(3) ?: "",
-                        speaker = c.getString(4) ?: ""
+
+        if (hasCanonSchema) {
+            var canonId = -1
+            db.rawQuery("SELECT duration, canon_id FROM tracks WHERE n=?", arrayOf(n.toString())).use { c ->
+                if (c.moveToFirst()) {
+                    val dur = c.getDouble(0)
+                    canonId = c.getInt(1)
+                    info = TrackInfo(
+                        n = n,
+                        id = "police_$n",
+                        title = "警用电台",
+                        duration = dur,
+                        stationZh = "警用电台",
+                        stationEn = "Police Dispatch",
+                        category = "police"
                     )
-                )
+                }
+            }
+            if (canonId > 0) {
+                db.rawQuery(
+                    "SELECT a, b, src, zh, speaker FROM cue WHERE canon_id=? ORDER BY a",
+                    arrayOf(canonId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        list.add(
+                            SubtitleCue(
+                                startSec = c.getDouble(0),
+                                endSec = c.getDouble(1),
+                                srcText = c.getString(2) ?: "",
+                                zhText = c.getString(3) ?: "",
+                                speaker = c.getString(4) ?: ""
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            db.rawQuery(
+                "SELECT n, id, title, duration, station_zh, station_en, category FROM tracks WHERE n=?",
+                arrayOf(n.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    info = TrackInfo(
+                        n = c.getInt(0),
+                        id = c.getString(1) ?: "",
+                        title = c.getString(2) ?: "",
+                        duration = c.getDouble(3),
+                        stationZh = c.getString(4) ?: "",
+                        stationEn = c.getString(5) ?: "",
+                        category = c.getString(6) ?: ""
+                    )
+                }
+            }
+            db.rawQuery(
+                "SELECT a, b, src, zh, speaker FROM cue WHERE n=? ORDER BY a",
+                arrayOf(n.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    list.add(
+                        SubtitleCue(
+                            startSec = c.getDouble(0),
+                            endSec = c.getDouble(1),
+                            srcText = c.getString(2) ?: "",
+                            zhText = c.getString(3) ?: "",
+                            speaker = c.getString(4) ?: ""
+                        )
+                    )
+                }
             }
         }
         cachedTrackN = n

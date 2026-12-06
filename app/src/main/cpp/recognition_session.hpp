@@ -2,6 +2,7 @@
 
 #include "audfprint_extractor.hpp"
 #include "fp_index.hpp"
+#include "police_matcher.hpp"
 #include "resampler.hpp"
 #include "ring_buffer.hpp"
 #include "tracker.hpp"
@@ -42,6 +43,13 @@ public:
 
     void configure(double silence_db, int min_votes, double margin, double mic_gain);
     void reset();
+    bool attach_police(
+        const std::string& fp_index_path,
+        const std::string& pack_dir,
+        const std::vector<double>& durations,
+        uint32_t police_lib_index,
+        std::string& out_error);
+    void set_police_enabled(bool enabled) noexcept;
 
     /** Called from audio capture thread (real-time safe, lock-free). */
     void push_pcm16(const int16_t* samples, size_t count);
@@ -59,6 +67,10 @@ private:
     AudfprintExtractor extractor_;
     MatcherWorkspace matcher_;
     BroadcastTracker tracker_;
+    PoliceMatcher police_matcher_;
+    uint32_t police_lib_index_ = 0;
+    bool police_enabled_ = false;
+    uint64_t step_counter_ = 0;
 
     std::atomic<double> mic_gain_{1.0};
 

@@ -412,4 +412,174 @@ EvidenceResult MatcherWorkspace::match_single_index(
     return ev;
 }
 
+void MatcherWorkspace::nominate_candidates(
+    const FpIndex& index,
+    AudfprintExtractor& extractor,
+    const float* pcm,
+    size_t count,
+    uint32_t min_votes,
+    double fresh_sec,
+    size_t max_candidates,
+    std::vector<Nomination>& out_candidates) {
+
+    out_candidates.clear();
+    if (!index.is_open() || count < 512) return;
+
+    const double rate = static_cast<double>(AudfprintExtractor::kSampleRate);
+    const double hop = static_cast<double>(AudfprintExtractor::kHop);
+    const double dur = static_cast<double>(count) / rate;
+    const double frame_sec = hop / rate;
+    const double fresh_frame = (dur - fresh_sec) / frame_sec;
+
+    // Dual-lane (combined + raw) & dual-phase (0, hop/2) for noisy/short police clips
+    q_unique_.clear();
+    for (int shift : {0, AudfprintExtractor::kHop / 2}) {
+        if (count <= static_cast<size_t>(shift) + 512) continue;
+        extractor.extract_combined(pcm + shift, count - static_cast<size_t>(shift), q_hashes_);
+        for (const auto& ht : q_hashes_) q_unique_.push_back(ht);
+        extractor.extract(pcm + shift, count - static_cast<size_t>(shift), q_hashes_);
+        for (const auto& ht : q_hashes_) q_unique_.push_back(ht);
+    }
+    if (q_unique_.empty()) return;
+
+    std::sort(q_unique_.begin(), q_unique_.end(), [](const HashTime& a, const HashTime& b) {
+        return a.hash != b.hash ? a.hash < b.hash : a.time < b.time;
+    });
+    q_unique_.erase(std::unique(q_unique_.begin(), q_unique_.end(), [](const HashTime& a, const HashTime& b) {
+        return a.hash == b.hash && a.time == b.time;
+    }), q_unique_.end());
+
+    votes_.clear();
+    const uint32_t f_bits = index.frame_bits();
+    const uint32_t f_mask = (1u << f_bits) - 1u;
+    size_t qi = 0;
+    while (qi < q_unique_.size()) {
+        const uint32_t h = q_unique_[qi].hash;
+        size_t qj = qi + 1;
+        while (qj < q_unique_.size() && q_unique_[qj].hash == h) ++qj;
+
+        const auto bkt = index.bucket(h);
+        if (bkt.count > 0) {
+            for (uint32_t pi = 0; pi < bkt.count; ++pi) {
+                const uint32_t packed = bkt.ptr[pi];
+                const uint32_t n = packed >> f_bits;
+                const int32_t rt = static_cast<int32_t>(packed & f_mask);
+                for (size_t k = qi; k < qj; ++k) {
+                    const int32_t qt = q_unique_[k].time;
+                    votes_.push_back({pack_key(n, rt - qt), h, qt});
+                }
+            }
+        }
+        qi = qj;
+    }
+    if (votes_.empty()) return;
+
+    std::sort(votes_.begin(), votes_.end(), [](const VoteEntry& a, const VoteEntry& b) {
+        return a.key < b.key;
+    });
+
+    bins_.clear();
+    {
+        size_t i = 0;
+        while (i < votes_.size()) {
+            const uint64_t k = votes_[i].key;
+            size_t j = i + 1;
+            while (j < votes_.size() && votes_[j].key == k) ++j;
+            bins_.emplace_back(k, static_cast<uint32_t>(j - i));
+            i = j;
+        }
+    }
+
+    struct CenterUpper {
+        uint64_t key;
+        uint32_t upper;
+    };
+    std::vector<CenterUpper> centers;
+    centers.reserve(bins_.size());
+    for (size_t i = 0; i < bins_.size(); ++i) {
+        const uint64_t k = bins_[i].first;
+        const uint32_t n = key_track(k);
+        const int32_t d = key_offset(k);
+        uint32_t sum = bins_[i].second;
+        if (i > 0 && key_track(bins_[i - 1].first) == n && key_offset(bins_[i - 1].first) == d - 1) {
+            sum += bins_[i - 1].second;
+        }
+        if (i + 1 < bins_.size() && key_track(bins_[i + 1].first) == n && key_offset(bins_[i + 1].first) == d + 1) {
+            sum += bins_[i + 1].second;
+        }
+        if (sum >= min_votes) {
+            centers.push_back({k, sum});
+        }
+    }
+    std::sort(centers.begin(), centers.end(), [](const CenterUpper& a, const CenterUpper& b) {
+        return a.upper > b.upper;
+    });
+
+    const double cap = static_cast<double>(std::max<uint32_t>(1, index.max_postings()));
+    const double log1p_cap = std::log1p(cap);
+
+    std::vector<Nomination> ranked;
+    const size_t limit = std::min<size_t>(centers.size(), 96);
+    for (size_t i = 0; i < limit; ++i) {
+        const uint32_t n = key_track(centers[i].key);
+        const int32_t d = key_offset(centers[i].key);
+        const double pos = static_cast<double>(d) * frame_sec + dur;
+        const double track_dur = index.track_duration(n);
+        if (pos < 0.0 || pos > track_dur + 0.12) continue;
+
+        scratch_hashes_.clear();
+        scratch_ends_.clear();
+        for (int32_t dx = -1; dx <= 1; ++dx) {
+            const uint64_t target_k = pack_key(n, d + dx);
+            auto it = std::lower_bound(votes_.begin(), votes_.end(), target_k,
+                [](const VoteEntry& v, uint64_t key) { return v.key < key; });
+            while (it != votes_.end() && it->key == target_k) {
+                const int32_t end_f = it->qt + static_cast<int32_t>(it->hash & 63u);
+                if (static_cast<double>(end_f) >= fresh_frame) {
+                    scratch_ends_.push_back(end_f);
+                }
+                scratch_hashes_.push_back(it->hash);
+                ++it;
+            }
+        }
+        if (scratch_ends_.empty()) continue;
+
+        std::sort(scratch_hashes_.begin(), scratch_hashes_.end());
+        scratch_hashes_.erase(std::unique(scratch_hashes_.begin(), scratch_hashes_.end()), scratch_hashes_.end());
+        const uint32_t distinct = static_cast<uint32_t>(scratch_hashes_.size());
+        if (distinct < min_votes) continue;
+
+        double rarity = 0.0;
+        for (uint32_t h : scratch_hashes_) {
+            const uint32_t cnt = index.bucket(h).count;
+            rarity += 1.0 + std::max(0.0, std::log((cap + 1.0) / (1.0 + static_cast<double>(cnt)))) / log1p_cap;
+        }
+        const int32_t max_end = *std::max_element(scratch_ends_.begin(), scratch_ends_.end());
+        const double age = std::max(0.0, dur - static_cast<double>(max_end) * frame_sec);
+        const double clamped_pos = std::min(pos, track_dur);
+
+        bool merged = false;
+        for (auto& r : ranked) {
+            if (r.track_n == n && std::abs(r.pos - clamped_pos) <= 0.24) {
+                if (rarity > r.score) {
+                    r = {n, distinct, rarity, clamped_pos, age};
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            ranked.push_back({n, distinct, rarity, clamped_pos, age});
+        }
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const Nomination& a, const Nomination& b) {
+        return a.score != b.score ? a.score > b.score : a.count > b.count;
+    });
+    if (ranked.size() > max_candidates) {
+        ranked.resize(max_candidates);
+    }
+    out_candidates = std::move(ranked);
+}
+
 } // namespace gamesub

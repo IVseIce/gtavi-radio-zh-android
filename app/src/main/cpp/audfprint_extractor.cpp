@@ -76,13 +76,20 @@ void AudfprintExtractor::fft512(std::array<double, kNfft>& re, std::array<double
     }
 }
 
-void AudfprintExtractor::spread_peaks_vec(const double* vec, double* out_thresh) const noexcept {
-    std::fill(out_thresh, out_thresh + kBins, 0.0);
-    for (int f = 0; f < kBins; ++f) {
+void AudfprintExtractor::spread_peaks_vec(
+    const double* vec,
+    int bin_start,
+    int bin_end,
+    double* out_thresh
+) const noexcept {
+    std::fill(out_thresh + bin_start, out_thresh + bin_end, 0.0);
+    for (int f = bin_start; f < bin_end; ++f) {
         const double v = vec[f];
-        const bool is_peak = (f == 0 || v >= vec[f - 1]) && (f + 1 == kBins || vec[f + 1] < v);
+        const bool is_peak =
+            (f == bin_start || v >= vec[f - 1]) &&
+            (f + 1 == bin_end || vec[f + 1] < v);
         if (is_peak) {
-            for (int j = 0; j < kBins; ++j) {
+            for (int j = bin_start; j < bin_end; ++j) {
                 const double g = v * gaussian_[kBins + j - f];
                 if (g > out_thresh[j]) out_thresh[j] = g;
             }
@@ -90,15 +97,15 @@ void AudfprintExtractor::spread_peaks_vec(const double* vec, double* out_thresh)
     }
 }
 
-void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
-    out_hashes.clear();
-    if (count < static_cast<size_t>(kNfft)) return;
+bool AudfprintExtractor::compute_log_sgram(const float* pcm, size_t count, size_t& out_cols) {
+    out_cols = 0;
+    if (count < static_cast<size_t>(kNfft)) return false;
 
     bool any_nonzero = false;
     for (size_t i = 0; i < count; ++i) {
         if (pcm[i] != 0.0f) { any_nonzero = true; break; }
     }
-    if (!any_nonzero) return;
+    if (!any_nonzero) return false;
 
     // 1. Reflect-pad by n_fft / 2 = 256 on both sides (matching np.pad(..., mode='reflect'))
     constexpr int kPad = kNfft / 2;
@@ -115,9 +122,9 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
     }
 
     const size_t cols = 1 + (padded_len - kNfft) / kHop;
-    if (cols == 0) return;
+    if (cols == 0) return false;
+    out_cols = cols;
 
-    // Note: sgram uses all 257 rfft bins for global max/mean, then discards Nyquist bin (bin 256)
     constexpr int kRfftBins = kNfft / 2 + 1; // 257
     sgram_.resize(kRfftBins * cols);
 
@@ -139,7 +146,7 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
         }
     }
 
-    // 2. Log-magnitude & global mean subtraction (matching landmark.py lines 284-286)
+    // 2. Log-magnitude & global mean subtraction
     if (sgram_max > 0.0) {
         const double floor_val = sgram_max / 1e6;
         double sum = 0.0;
@@ -154,27 +161,14 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
             sgram_[i] -= mean;
         }
     }
+    return true;
+}
 
-    // 3. High-pass filter per bin across time: lfilter([1, -1], [1, -0.98], s_row)
-    // Only need bins 0..255 (Nyquist bin 256 is discarded)
-    for (int f = 0; f < kBins; ++f) {
-        double* row = &sgram_[static_cast<size_t>(f) * cols];
-        double prev_x = 0.0;
-        double prev_y = 0.0;
-        for (size_t c = 0; c < cols; ++c) {
-            const double x = row[c];
-            const double y = x - prev_x + kHpfPole * prev_y;
-            row[c] = y;
-            prev_x = x;
-            prev_y = y;
-        }
-    }
-
-    // 4. Forward decaying threshold prune
-    // Initial sthresh from max of first min(10, cols) frames
+void AudfprintExtractor::prune_band(int bin_start, int bin_end, size_t cols) {
+    // Forward decaying threshold prune on [bin_start, bin_end)
     std::array<double, kBins> init_max{};
     const size_t init_cols = std::min<size_t>(10, cols);
-    for (int f = 0; f < kBins; ++f) {
+    for (int f = bin_start; f < bin_end; ++f) {
         const double* row = &sgram_[static_cast<size_t>(f) * cols];
         double m = row[0];
         for (size_t c = 1; c < init_cols; ++c) {
@@ -182,17 +176,16 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
         }
         init_max[f] = m;
     }
-    spread_peaks_vec(init_max.data(), sthresh_.data());
+    spread_peaks_vec(init_max.data(), bin_start, bin_end, sthresh_.data());
 
-    peaks_.assign(static_cast<size_t>(kBins) * cols, 0);
     for (size_t c = 0; c < cols; ++c) {
         col_cands_.clear();
-        for (int f = 0; f < kBins; ++f) {
+        for (int f = bin_start; f < bin_end; ++f) {
             const size_t idx = static_cast<size_t>(f) * cols + c;
             const double v = sgram_[idx];
             const bool is_local_max =
-                (f == 0 || v >= sgram_[static_cast<size_t>(f - 1) * cols + c]) &&
-                (f + 1 == kBins || sgram_[static_cast<size_t>(f + 1) * cols + c] < v);
+                (f == bin_start || v >= sgram_[static_cast<size_t>(f - 1) * cols + c]) &&
+                (f + 1 == bin_end || sgram_[static_cast<size_t>(f + 1) * cols + c] < v);
             if (is_local_max && v > sthresh_[f]) {
                 col_cands_.emplace_back(v, f);
             }
@@ -201,28 +194,28 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
         std::partial_sort(col_cands_.begin(), col_cands_.begin() + used, col_cands_.end(), std::greater<>{});
         for (size_t k = 0; k < used; ++k) {
             const auto [v, f] = col_cands_[k];
-            for (int j = 0; j < kBins; ++j) {
+            for (int j = bin_start; j < bin_end; ++j) {
                 const double g = v * gaussian_[kBins + j - f];
                 if (g > sthresh_[j]) sthresh_[j] = g;
             }
             peaks_[static_cast<size_t>(f) * cols + c] = 1;
         }
-        for (int f = 0; f < kBins; ++f) {
+        for (int f = bin_start; f < bin_end; ++f) {
             sthresh_[f] *= a_dec_;
         }
     }
 
-    // 5. Backward decaying threshold prune
+    // Backward decaying threshold prune on [bin_start, bin_end)
     std::array<double, kBins> last_col{};
-    for (int f = 0; f < kBins; ++f) {
+    for (int f = bin_start; f < bin_end; ++f) {
         last_col[f] = sgram_[static_cast<size_t>(f) * cols + (cols - 1)];
     }
-    spread_peaks_vec(last_col.data(), sthresh_.data());
+    spread_peaks_vec(last_col.data(), bin_start, bin_end, sthresh_.data());
 
     for (size_t step = 0; step < cols; ++step) {
         const size_t c = cols - 1 - step;
         col_cands_.clear();
-        for (int f = 0; f < kBins; ++f) {
+        for (int f = bin_start; f < bin_end; ++f) {
             const size_t idx = static_cast<size_t>(f) * cols + c;
             if (peaks_[idx] != 0) {
                 col_cands_.emplace_back(sgram_[idx], f);
@@ -232,7 +225,7 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
         for (const auto& [v, f] : col_cands_) {
             const size_t idx = static_cast<size_t>(f) * cols + c;
             if (v >= sthresh_[f]) {
-                for (int j = 0; j < kBins; ++j) {
+                for (int j = bin_start; j < bin_end; ++j) {
                     const double g = v * gaussian_[kBins + j - f];
                     if (g > sthresh_[j]) sthresh_[j] = g;
                 }
@@ -243,12 +236,13 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
                 peaks_[idx] = 0;
             }
         }
-        for (int f = 0; f < kBins; ++f) {
+        for (int f = bin_start; f < bin_end; ++f) {
             sthresh_[f] *= a_dec_;
         }
     }
+}
 
-    // 6. Collect peaks in column order and form landmarks -> 20-bit hashes
+void AudfprintExtractor::collect_hashes(size_t cols, std::vector<HashTime>& out_hashes) {
     if (peaks_at_col_.size() < cols) peaks_at_col_.resize(cols);
     for (size_t c = 0; c < cols; ++c) {
         peaks_at_col_[c].clear();
@@ -277,6 +271,115 @@ void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<Has
             }
         }
     }
+}
+
+void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
+    out_hashes.clear();
+    size_t cols = 0;
+    if (!compute_log_sgram(pcm, count, cols)) return;
+
+    // 3. High-pass filter per bin across time: lfilter([1, -1], [1, -0.98], s_row)
+    for (int f = 0; f < kBins; ++f) {
+        double* row = &sgram_[static_cast<size_t>(f) * cols];
+        double prev_x = 0.0;
+        double prev_y = 0.0;
+        for (size_t c = 0; c < cols; ++c) {
+            const double x = row[c];
+            const double y = x - prev_x + kHpfPole * prev_y;
+            row[c] = y;
+            prev_x = x;
+            prev_y = y;
+        }
+    }
+
+    peaks_.assign(static_cast<size_t>(kBins) * cols, 0);
+    prune_band(0, kBins, cols);
+    collect_hashes(cols, out_hashes);
+}
+
+void AudfprintExtractor::extract_combined(const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
+    out_hashes.clear();
+    size_t cols = 0;
+    if (!compute_log_sgram(pcm, count, cols)) return;
+
+    constexpr int kRfftBins = kNfft / 2 + 1; // 257
+
+    // 1. Temporal whitening: s -= 0.65 * median_filter(s, size=(1, 21), mode='nearest')
+    row_scratch_.resize(cols);
+    std::array<double, 21> win21{};
+    for (int f = 0; f < kRfftBins; ++f) {
+        double* row = &sgram_[static_cast<size_t>(f) * cols];
+        std::copy(row, row + cols, row_scratch_.begin());
+        for (size_t c = 0; c < cols; ++c) {
+            const ptrdiff_t ci = static_cast<ptrdiff_t>(c);
+            for (int k = -10; k <= 10; ++k) {
+                const ptrdiff_t idx = std::clamp<ptrdiff_t>(ci + k, 0, static_cast<ptrdiff_t>(cols) - 1);
+                win21[static_cast<size_t>(k + 10)] = row_scratch_[static_cast<size_t>(idx)];
+            }
+            std::nth_element(win21.begin(), win21.begin() + 10, win21.end());
+            row[c] -= 0.65 * win21[10];
+        }
+    }
+
+    // 2. Spectral whitening: s -= 0.35 * gaussian_filter1d(s, sigma=5, axis=0)
+    // Precompute normalized 1D Gaussian kernel (sigma=5, radius=20)
+    constexpr int kRad = 20;
+    std::array<double, 2 * kRad + 1> gk{};
+    double gsum = 0.0;
+    for (int i = -kRad; i <= kRad; ++i) {
+        const double v = std::exp(-0.5 * (static_cast<double>(i) / 5.0) * (static_cast<double>(i) / 5.0));
+        gk[static_cast<size_t>(i + kRad)] = v;
+        gsum += v;
+    }
+    for (double& v : gk) v /= gsum;
+
+    col_scratch_.resize(kRfftBins);
+    for (size_t c = 0; c < cols; ++c) {
+        for (int f = 0; f < kRfftBins; ++f) {
+            col_scratch_[static_cast<size_t>(f)] = sgram_[static_cast<size_t>(f) * cols + c];
+        }
+        for (int f = 0; f < kRfftBins; ++f) {
+            double acc = 0.0;
+            for (int k = -kRad; k <= kRad; ++k) {
+                int idx = f + k;
+                if (idx < 0) idx = -idx - 1;
+                if (idx >= kRfftBins) idx = 2 * kRfftBins - 1 - idx;
+                idx = std::clamp(idx, 0, kRfftBins - 1);
+                acc += col_scratch_[static_cast<size_t>(idx)] * gk[static_cast<size_t>(k + kRad)];
+            }
+            sgram_[static_cast<size_t>(f) * cols + c] -= 0.35 * acc;
+        }
+    }
+
+    // 3. HPF pole 0.98 + voice band prior (180..3800 Hz)
+    for (int f = 0; f < kBins; ++f) {
+        const double hz = static_cast<double>(f) * static_cast<double>(kSampleRate) / static_cast<double>(kNfft);
+        const double prior = std::clamp(std::min((hz - 180.0) / 220.0, (3800.0 - hz) / 500.0), 0.0, 1.0);
+        const double bias = 0.65 * prior;
+        double* row = &sgram_[static_cast<size_t>(f) * cols];
+        double prev_x = 0.0;
+        double prev_y = 0.0;
+        for (size_t c = 0; c < cols; ++c) {
+            const double x = row[c];
+            const double y = x - prev_x + kHpfPole * prev_y;
+            row[c] = y + bias;
+            prev_x = x;
+            prev_y = y;
+        }
+    }
+
+    // 4. Stratified pruning across 4 voice sub-bands: (250-750, 750-1500, 1500-2250, 2250-3500 Hz)
+    peaks_.assign(static_cast<size_t>(kBins) * cols, 0);
+    constexpr std::array<std::pair<int, int>, 4> kBands = {{
+        {12, 35},
+        {35, 70},
+        {70, 104},
+        {104, 163}
+    }};
+    for (const auto& [b0, b1] : kBands) {
+        prune_band(b0, b1, cols);
+    }
+    collect_hashes(cols, out_hashes);
 }
 
 } // namespace gamesub

@@ -17,9 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -32,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gtaviradio.subtitles.data.ImportProgress
 import com.gtaviradio.subtitles.data.LanguageMode
 import com.gtaviradio.subtitles.data.ResourcePackInfo
 import com.gtaviradio.subtitles.data.SubtitleSettings
@@ -45,11 +50,20 @@ private val PRESET_COLORS = listOf(
     0xFFFF80ABL  // Vice Pink
 )
 
+sealed interface PoliceImportState {
+    data object Idle : PoliceImportState
+    data class Importing(val progress: ImportProgress) : PoliceImportState
+    data class Error(val message: String) : PoliceImportState
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
     settings: SubtitleSettings,
     packs: List<ResourcePackInfo>,
+    policeImportState: PoliceImportState,
+    onImportPoliceZip: () -> Unit,
+    onRemovePolicePack: () -> Unit,
     onUpdate: ((SubtitleSettings) -> SubtitleSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -190,6 +204,7 @@ fun SettingsSheet(
                         "radio" -> settings.enableRadio
                         "music" -> settings.enableMusic
                         "npc" -> settings.enableNpc
+                        "police" -> settings.enablePolice
                         else -> false
                     }
                     Row(
@@ -213,9 +228,72 @@ fun SettingsSheet(
                                     "radio" -> onUpdate { it.copy(enableRadio = c) }
                                     "music" -> onUpdate { it.copy(enableMusic = c) }
                                     "npc" -> onUpdate { it.copy(enableNpc = c) }
+                                    "police" -> onUpdate { it.copy(enablePolice = c) }
                                 }
                             }
                         )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            SectionLabel("外部扩展包 · 警用电台 (Police)")
+            val policeInstalled = packs.any { it.id == "police" }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .padding(12.dp)
+            ) {
+                when (policeImportState) {
+                    is PoliceImportState.Importing -> {
+                        val p = policeImportState.progress
+                        val ratio = if (p.totalBytes > 0) (p.bytesWritten.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                        val doneMb = p.bytesWritten / (1024 * 1024)
+                        val totalMb = p.totalBytes / (1024 * 1024)
+                        Text("正在导入警用电台扩展包...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(4.dp))
+                        Text("${p.currentFile} · $doneMb / $totalMb MB", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+                    }
+                    is PoliceImportState.Error -> {
+                        Text("导入失败: ${policeImportState.message}", color = Color(0xFFFF8A80), fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = onImportPoliceZip,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D))
+                        ) {
+                            Text("重新选择 police_pack.zip")
+                        }
+                    }
+                    PoliceImportState.Idle -> {
+                        if (policeInstalled) {
+                            Text("已导入警用电台扩展包 (~2.1 GB)，可在上方开关中随时启用或关闭。", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onImportPoliceZip) {
+                                    Text("重新导入 .zip", color = Color.White)
+                                }
+                                OutlinedButton(onClick = onRemovePolicePack) {
+                                    Text("卸载释放空间", color = Color(0xFFFF8A80))
+                                }
+                            }
+                        } else {
+                            Text(
+                                "警用电台库约 2.1 GB（未打包进 APK）。将 PC 工具生成的 police_pack.zip 拷贝到手机后点击导入：",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = onImportPoliceZip,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D))
+                            ) {
+                                Text("选择 police_pack.zip 导入")
+                            }
+                        }
                     }
                 }
             }

@@ -45,6 +45,14 @@ struct EvidenceResult {
     bool ambiguous = false;
 };
 
+struct Nomination {
+    uint32_t track_n = 0;
+    uint32_t count = 0;
+    double score = 0.0;
+    double pos = 0.0;
+    double age = 0.0;
+};
+
 struct MatchConfig {
     int rate = 11025;
     int hop = 256;
@@ -128,6 +136,20 @@ public:
         uint32_t expected_track, // 0 if none
         double expected_pos,
         const MatchConfig& cfg);
+
+    /**
+     * Stage-1 candidate nomination for PoliceMatcher using TargetExtractor('combined')
+     * + raw dual-lane hashing and rarity-weighted vote scoring.
+     */
+    void nominate_candidates(
+        const FpIndex& index,
+        AudfprintExtractor& extractor,
+        const float* pcm,
+        size_t count,
+        uint32_t min_votes,
+        double fresh_sec,
+        size_t max_candidates,
+        std::vector<Nomination>& out_candidates);
 
 private:
     EvidenceResult match_single_index(

@@ -21,10 +21,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.gtaviradio.subtitles.audio.RecognitionController
+import com.gtaviradio.subtitles.data.PolicePackImporter
 import com.gtaviradio.subtitles.data.ResourcePackInfo
 import com.gtaviradio.subtitles.data.ResourcePackManager
 import com.gtaviradio.subtitles.data.SettingsRepository
 import com.gtaviradio.subtitles.data.SubtitleSettings
+import com.gtaviradio.subtitles.ui.PoliceImportState
 import com.gtaviradio.subtitles.ui.SettingsSheet
 import com.gtaviradio.subtitles.ui.SubtitleScreen
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ class MainActivity : ComponentActivity() {
         enableImmersiveMode()
 
         val packManager = ResourcePackManager(applicationContext)
+        val policeImporter = PolicePackImporter(applicationContext)
         val settingsRepo = SettingsRepository(applicationContext)
 
         setContent {
@@ -48,6 +51,28 @@ class MainActivity : ComponentActivity() {
             val settings by settingsRepo.settingsFlow.collectAsState(initial = SubtitleSettings())
             var packs by remember { mutableStateOf<List<ResourcePackInfo>>(emptyList()) }
             var showSettings by remember { mutableStateOf(false) }
+            var policeImportState by remember { mutableStateOf<PoliceImportState>(PoliceImportState.Idle) }
+
+            val zipPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch {
+                        val res = policeImporter.importFromZip(uri) { progress ->
+                            policeImportState = PoliceImportState.Importing(progress)
+                        }
+                        if (res.isSuccess) {
+                            packs = withContext(Dispatchers.IO) { packManager.listInstalledPacks() }
+                            settingsRepo.update { it.copy(enablePolice = true) }
+                            policeImportState = PoliceImportState.Idle
+                        } else {
+                            policeImportState = PoliceImportState.Error(
+                                res.exceptionOrNull()?.message ?: "导入失败"
+                            )
+                        }
+                    }
+                }
+            }
 
             var hasMicPermission by remember {
                 mutableStateOf(
@@ -70,20 +95,22 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {
-                    packs = packManager.ensureAllDefaultPacksExtracted()
+                    packManager.ensureAllDefaultPacksExtracted()
+                    packs = packManager.listInstalledPacks()
                 }
                 if (!hasMicPermission) {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
 
-            LaunchedEffect(packs, settings.enableRadio, settings.enableMusic, settings.enableNpc) {
+            LaunchedEffect(packs, settings.enableRadio, settings.enableMusic, settings.enableNpc, settings.enablePolice) {
                 if (packs.isEmpty()) return@LaunchedEffect
                 val enabled = packs.filter { p ->
                     when (p.id) {
                         "radio" -> settings.enableRadio
                         "music" -> settings.enableMusic
                         "npc" -> settings.enableNpc
+                        "police" -> settings.enablePolice
                         else -> false
                     }
                 }
@@ -121,6 +148,17 @@ class MainActivity : ComponentActivity() {
                 SettingsSheet(
                     settings = settings,
                     packs = packs,
+                    policeImportState = policeImportState,
+                    onImportPoliceZip = {
+                        zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    onRemovePolicePack = {
+                        scope.launch {
+                            settingsRepo.update { it.copy(enablePolice = false) }
+                            policeImporter.remove()
+                            packs = withContext(Dispatchers.IO) { packManager.listInstalledPacks() }
+                        }
+                    },
                     onUpdate = { transform ->
                         scope.launch { settingsRepo.update(transform) }
                     },

@@ -59,6 +59,9 @@ class RecognitionController {
     @Volatile private var sessionHandle: Long = 0L
     @Volatile private var subtitleRepos: List<SubtitleRepository> = emptyList()
     @Volatile private var loadedPacks: List<ResourcePackInfo> = emptyList()
+    @Volatile private var policePack: ResourcePackInfo? = null
+    @Volatile private var policeLibIndex: Int = -1
+    @Volatile private var policeDurations: DoubleArray? = null
     @Volatile private var currentSettings = SubtitleSettings()
 
     // Shared lock state between worker (500ms) and display tick (60ms when locked)
@@ -91,17 +94,28 @@ class RecognitionController {
                 statusMessage = "正在映射 ${packs.size} 个指纹索引...",
                 packName = names
             )
-            val handles = LongArray(packs.size)
+            val regularHandles = ArrayList<Long>(packs.size)
             val repos = ArrayList<SubtitleRepository>(packs.size)
+            var foundPolice: ResourcePackInfo? = null
+            var foundPoliceIdx = -1
+            var foundPoliceDurs: DoubleArray? = null
             for (i in packs.indices) {
                 val pack = packs[i]
                 val repo = SubtitleRepository(pack.subtitlesDbFile)
                 val durations = repo.loadAllTrackDurations()
+                if (pack.id == "police") {
+                    foundPolice = pack
+                    foundPoliceIdx = i
+                    foundPoliceDurs = durations
+                    repos.add(repo)
+                    Log.i("GameSub", "Prepared external police pack[$i]: ${pack.tracks} tracks")
+                    continue
+                }
                 val idx = engine.nativeOpenIndex(pack.fpIndexFile.absolutePath)
                 if (idx == 0L) {
                     repo.close()
                     repos.forEach { it.close() }
-                    for (j in 0 until i) engine.nativeCloseIndex(handles[j])
+                    regularHandles.forEach { engine.nativeCloseIndex(it) }
                     _uiState.value = _uiState.value.copy(
                         engineState = EngineState.ERROR,
                         statusMessage = "无法加载 ${pack.name} 索引"
@@ -109,12 +123,15 @@ class RecognitionController {
                     return
                 }
                 engine.nativeSetTrackDurations(idx, durations)
-                handles[i] = idx
+                regularHandles.add(idx)
                 repos.add(repo)
                 Log.i("GameSub", "Loaded pack[$i]: ${pack.id} (${pack.tracks} tracks)")
             }
             subtitleRepos = repos
-            indexHandles = handles
+            indexHandles = regularHandles.toLongArray()
+            policePack = foundPolice
+            policeLibIndex = foundPoliceIdx
+            policeDurations = foundPoliceDurs
             loadedPacks = packs
             _uiState.value = _uiState.value.copy(
                 engineState = EngineState.SEARCHING,
@@ -135,12 +152,13 @@ class RecognitionController {
                 1.55,
                 settings.micGain.toDouble()
             )
+            engine.nativeSetPoliceEnabled(sess, settings.enablePolice)
         }
     }
 
     @SuppressLint("MissingPermission")
     fun start() {
-        if (running.get() || indexHandles.isEmpty()) return
+        if (running.get() || (indexHandles.isEmpty() && policePack == null)) return
         val (recorder, sampleRate) = createAudioRecord() ?: run {
             _uiState.value = _uiState.value.copy(
                 engineState = EngineState.ERROR,
@@ -161,6 +179,19 @@ class RecognitionController {
         sessionHandle = sess
         val s = currentSettings
         engine.nativeConfigure(sess, s.silenceDb.toDouble(), 9, 1.55, s.micGain.toDouble())
+        val pol = policePack
+        val polDurs = policeDurations
+        if (pol != null && polDurs != null && policeLibIndex >= 0) {
+            val ok = engine.nativeAttachPolicePack(
+                sess,
+                pol.fpIndexFile.absolutePath,
+                pol.packDir.absolutePath,
+                polDurs,
+                policeLibIndex
+            )
+            engine.nativeSetPoliceEnabled(sess, ok && s.enablePolice)
+            Log.i("GameSub", "Attached police pack ok=$ok enabled=${s.enablePolice}")
+        }
 
         running.set(true)
         synchronized(stateLock) {
@@ -218,11 +249,18 @@ class RecognitionController {
                         lastLibIndex = stepOut[8].toInt()
                         lastStampSec = nowSec
                     }
-                    nextStepMs = nowMs + 500L
+                    val intervalMs = if (policePack != null && currentSettings.enablePolice) 250L else 500L
+                    nextStepMs = nowMs + intervalMs
                 }
 
                 publishUiTick()
-                val sleepMs = if (lastEngineState == EngineState.LOCKED) 60L else 150L
+                val sleepMs = if (lastEngineState == EngineState.LOCKED) {
+                    60L
+                } else if (policePack != null && currentSettings.enablePolice) {
+                    80L
+                } else {
+                    150L
+                }
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {

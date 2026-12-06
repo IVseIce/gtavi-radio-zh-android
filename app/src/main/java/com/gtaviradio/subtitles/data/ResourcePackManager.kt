@@ -12,8 +12,11 @@ data class ResourcePackInfo(
     val tracks: Int,
     val cues: Int,
     val fpIndexFile: File,
-    val subtitlesDbFile: File
-)
+    val subtitlesDbFile: File,
+    val isExternal: Boolean = false
+) {
+    val packDir: File get() = fpIndexFile.parentFile!!
+}
 
 class ResourcePackManager(private val context: Context) {
     private val packsRoot = File(context.filesDir, "packs")
@@ -52,8 +55,8 @@ class ResourcePackManager(private val context: Context) {
     }
 
     fun listInstalledPacks(): List<ResourcePackInfo> {
-        val dirs = packsRoot.listFiles { f -> f.isDirectory } ?: return emptyList()
-        val order = mapOf("radio" to 0, "music" to 1, "npc" to 2)
+        val dirs = packsRoot.listFiles { f -> f.isDirectory && !f.name.endsWith(".tmp") } ?: return emptyList()
+        val order = mapOf("radio" to 0, "music" to 1, "npc" to 2, "police" to 3)
         return dirs.mapNotNull { loadPack(it) }.sortedBy { order[it.id] ?: 99 }
     }
 
@@ -61,6 +64,11 @@ class ResourcePackManager(private val context: Context) {
         val fp = File(dir, "fp_index.bin")
         val sub = File(dir, "subtitles.sqlite")
         if (!fp.exists() || !sub.exists()) return null
+        if (dir.name == "police") {
+            val dctEntries = File(dir, "dct.entries.bin")
+            val dctPackets = File(dir, "dct.packets.bin")
+            if (!dctEntries.exists() || !dctPackets.exists()) return null
+        }
         val manifestFile = File(dir, "manifest.json")
         var edition = ""
         var tracks = 0
@@ -77,6 +85,7 @@ class ResourcePackManager(private val context: Context) {
             "radio" -> "电台节目与播客"
             "music" -> "电台音乐歌词"
             "npc" -> "路人 NPC 对话"
+            "police" -> "警用电台 (Police)"
             else -> dir.name
         }
         return ResourcePackInfo(
@@ -86,7 +95,8 @@ class ResourcePackManager(private val context: Context) {
             tracks = tracks,
             cues = cues,
             fpIndexFile = fp,
-            subtitlesDbFile = sub
+            subtitlesDbFile = sub,
+            isExternal = dir.name == "police"
         )
     }
 

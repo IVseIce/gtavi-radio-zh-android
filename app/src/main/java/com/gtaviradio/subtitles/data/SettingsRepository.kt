@@ -33,7 +33,8 @@ data class SubtitleSettings(
     val showStatusPill: Boolean = true,
     val enableRadio: Boolean = true,
     val enableMusic: Boolean = true,
-    val enableNpc: Boolean = true
+    val enableNpc: Boolean = true,
+    val enablePolice: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -52,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_RADIO = booleanPreferencesKey("enable_radio")
         val ENABLE_MUSIC = booleanPreferencesKey("enable_music")
         val ENABLE_NPC = booleanPreferencesKey("enable_npc")
+        val ENABLE_POLICE = booleanPreferencesKey("enable_police")
     }
 
     val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
@@ -71,7 +73,8 @@ class SettingsRepository(private val context: Context) {
             showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
             enableRadio = p[Keys.ENABLE_RADIO] ?: true,
             enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
-            enableNpc = p[Keys.ENABLE_NPC] ?: true
+            enableNpc = p[Keys.ENABLE_NPC] ?: true,
+            enablePolice = p[Keys.ENABLE_POLICE] ?: false
         )
     }
 
@@ -93,7 +96,8 @@ class SettingsRepository(private val context: Context) {
                 showStatusPill = p[Keys.SHOW_STATUS_PILL] ?: true,
                 enableRadio = p[Keys.ENABLE_RADIO] ?: true,
                 enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
-                enableNpc = p[Keys.ENABLE_NPC] ?: true
+                enableNpc = p[Keys.ENABLE_NPC] ?: true,
+                enablePolice = p[Keys.ENABLE_POLICE] ?: false
             )
             val next = transform(current)
             p[Keys.LANGUAGE_MODE] = next.languageMode.name
@@ -110,6 +114,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.ENABLE_RADIO] = next.enableRadio
             p[Keys.ENABLE_MUSIC] = next.enableMusic
             p[Keys.ENABLE_NPC] = next.enableNpc
+            p[Keys.ENABLE_POLICE] = next.enablePolice
         }
     }
 }

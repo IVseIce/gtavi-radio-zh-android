@@ -20,6 +20,14 @@ class NativeEngine {
         margin: Double,
         micGain: Double
     )
+    external fun nativeAttachPolicePack(
+        sessionHandle: Long,
+        fpIndexPath: String,
+        packDir: String,
+        durations: DoubleArray,
+        policeLibIndex: Int
+    ): Boolean
+    external fun nativeSetPoliceEnabled(sessionHandle: Long, enabled: Boolean)
     external fun nativeReset(sessionHandle: Long)
     external fun nativePushPcm16(sessionHandle: Long, pcm: ShortArray, count: Int)
     external fun nativeStep(sessionHandle: Long, nowSec: Double, outResult: DoubleArray)

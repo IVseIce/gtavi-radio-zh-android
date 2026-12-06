@@ -112,7 +112,22 @@ void RecognitionSession::reset() {
     resampler_.reset(resampler_.input_rate());
     tracker_.reset();
     window_len_ = 0;
+    step_counter_ = 0;
     std::fill(window_buf_.begin(), window_buf_.end(), 0.0f);
+}
+
+bool RecognitionSession::attach_police(
+    const std::string& fp_index_path,
+    const std::string& pack_dir,
+    const std::vector<double>& durations,
+    uint32_t police_lib_index,
+    std::string& out_error) {
+    police_lib_index_ = police_lib_index;
+    return police_matcher_.open(fp_index_path, pack_dir, durations, out_error);
+}
+
+void RecognitionSession::set_police_enabled(bool enabled) noexcept {
+    police_enabled_ = enabled;
 }
 
 void RecognitionSession::push_pcm16(const int16_t* samples, size_t count) {
@@ -203,28 +218,30 @@ StepSnapshot RecognitionSession::step(double now_sec) {
 
     EvidenceResult ev;
     if (!silent) {
-        // Tier 1: Click-suppressed full band (density = 70)
-        std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
-        suppress_impulses(clean_buf_.data(), window_len_, 3.5f, 3.0f);
+        ++step_counter_;
+        if (police_enabled_ && police_matcher_.is_open()) {
+            MatchResult pol_res = police_matcher_.match_window(
+                matcher_,
+                extractor_,
+                window_buf_.data(),
+                window_len_,
+                now_sec,
+                police_lib_index_);
+            if (pol_res.valid) {
+                // Stage-2 WVT1/SPF1 verified -> instant 1-hit lock for short police clips
+                pol_res.matched_hashes = std::max<uint32_t>(12u, pol_res.matched_hashes);
+                pol_res.runner_up = 0;
+                ev.discovery = pol_res;
+            }
+        }
 
-        extractor_.set_density(AudfprintExtractor::kDensity);
-        ev = matcher_.match_window(
-            indices_,
-            extractor_,
-            clean_buf_.data(),
-            window_len_,
-            now_sec,
-            exp_lib,
-            has_exp ? exp_track : 0u,
-            exp_pos,
-            match_cfg_);
-
-        // Tier 2: 200 Hz HPF (strips car engine rumble / sub-bass) + tighter impulse clamp + density 120
-        if (!ev.discovery.valid && !ev.continuation.valid) {
+        const bool run_regular = !ev.discovery.valid && (!police_enabled_ || (step_counter_ % 2 == 0));
+        if (run_regular) {
+            // Tier 1: Click-suppressed full band (density = 70)
             std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
-            Biquad::highpass(kTargetRate, 200.0).process(clean_buf_.data(), window_len_);
-            suppress_impulses(clean_buf_.data(), window_len_, 2.8f, 2.5f);
-            extractor_.set_density(120.0);
+            suppress_impulses(clean_buf_.data(), window_len_, 3.5f, 3.0f);
+
+            extractor_.set_density(AudfprintExtractor::kDensity);
             ev = matcher_.match_window(
                 indices_,
                 extractor_,
@@ -235,35 +252,58 @@ StepSnapshot RecognitionSession::step(double now_sec) {
                 has_exp ? exp_track : 0u,
                 exp_pos,
                 match_cfg_);
-        }
 
-        // Tier 3: 300-3400 Hz Speech Band-Pass (isolates radio dialogue from engine + tire screech/sirens)
-        if (!ev.discovery.valid && !ev.continuation.valid) {
-            std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
-            Biquad::highpass(kTargetRate, 300.0).process(clean_buf_.data(), window_len_);
-            Biquad::lowpass(kTargetRate, 3400.0).process(clean_buf_.data(), window_len_);
-            suppress_impulses(clean_buf_.data(), window_len_, 2.5f, 2.2f);
-            extractor_.set_density(140.0);
-            ev = matcher_.match_window(
-                indices_,
-                extractor_,
-                clean_buf_.data(),
-                window_len_,
-                now_sec,
-                exp_lib,
-                has_exp ? exp_track : 0u,
-                exp_pos,
-                match_cfg_);
+            // Tier 2: 200 Hz HPF (strips car engine rumble / sub-bass) + tighter impulse clamp + density 120
+            if (!ev.discovery.valid && !ev.continuation.valid) {
+                std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
+                Biquad::highpass(kTargetRate, 200.0).process(clean_buf_.data(), window_len_);
+                suppress_impulses(clean_buf_.data(), window_len_, 2.8f, 2.5f);
+                extractor_.set_density(120.0);
+                ev = matcher_.match_window(
+                    indices_,
+                    extractor_,
+                    clean_buf_.data(),
+                    window_len_,
+                    now_sec,
+                    exp_lib,
+                    has_exp ? exp_track : 0u,
+                    exp_pos,
+                    match_cfg_);
+            }
+
+            // Tier 3: 300-3400 Hz Speech Band-Pass (isolates radio dialogue from engine + tire screech/sirens)
+            if (!ev.discovery.valid && !ev.continuation.valid) {
+                std::memcpy(clean_buf_.data(), window_buf_.data(), window_len_ * sizeof(float));
+                Biquad::highpass(kTargetRate, 300.0).process(clean_buf_.data(), window_len_);
+                Biquad::lowpass(kTargetRate, 3400.0).process(clean_buf_.data(), window_len_);
+                suppress_impulses(clean_buf_.data(), window_len_, 2.5f, 2.2f);
+                extractor_.set_density(140.0);
+                ev = matcher_.match_window(
+                    indices_,
+                    extractor_,
+                    clean_buf_.data(),
+                    window_len_,
+                    now_sec,
+                    exp_lib,
+                    has_exp ? exp_track : 0u,
+                    exp_pos,
+                    match_cfg_);
+            }
+            extractor_.set_density(AudfprintExtractor::kDensity);
         }
-        extractor_.set_density(AudfprintExtractor::kDensity);
     }
 
     uint32_t dur_lib = 0, dur_track = 0;
     if (ev.discovery.valid) { dur_lib = ev.discovery.lib_index; dur_track = ev.discovery.track_n; }
     else if (ev.continuation.valid) { dur_lib = ev.continuation.lib_index; dur_track = ev.continuation.track_n; }
-    const double track_dur = (dur_track > 0 && dur_lib < indices_.size() && indices_[dur_lib])
-        ? indices_[dur_lib]->track_duration(dur_track)
-        : 0.0;
+    double track_dur = 0.0;
+    if (dur_track > 0) {
+        if (police_matcher_.is_open() && dur_lib == police_lib_index_) {
+            track_dur = police_matcher_.track_duration(dur_track);
+        } else if (dur_lib < indices_.size() && indices_[dur_lib]) {
+            track_dur = indices_[dur_lib]->track_duration(dur_track);
+        }
+    }
 
     const int old_state = static_cast<int>(tracker_.current().state);
     const Timeline& line = tracker_.update(ev, now_sec, silent, track_dur);
