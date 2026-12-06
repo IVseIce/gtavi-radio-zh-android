@@ -6,7 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -84,21 +85,38 @@ fun SubtitleScreen(
             .fillMaxSize()
             .background(Color.Black) // Pure OLED black
             .pointerInput(Unit) {
-                detectTapGestures {
-                    interactionTick++
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed }) {
+                            interactionTick++
+                        }
+                    }
                 }
             }
     ) {
         val screenHeight = maxHeight
         val listState = rememberLazyListState()
         var userTouchedScroll by remember { mutableStateOf(false) }
+        var isDragging by remember { mutableStateOf(false) }
 
-        LaunchedEffect(listState.isScrollInProgress) {
-            if (listState.isScrollInProgress) {
-                userTouchedScroll = true
-                interactionTick++
-            } else if (userTouchedScroll) {
-                // Wait 1 second after finger release, then return to current subtitle
+        LaunchedEffect(listState.interactionSource) {
+            listState.interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is DragInteraction.Start -> {
+                        isDragging = true
+                        userTouchedScroll = true
+                    }
+                    is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                        isDragging = false
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(isDragging, listState.isScrollInProgress) {
+            if (!isDragging && !listState.isScrollInProgress && userTouchedScroll) {
+                // Wait 1 second after finger release & fling settle, then return to current subtitle
                 delay(1000L)
                 userTouchedScroll = false
                 val target = uiState.activeCueIndex.coerceAtLeast(0)
