@@ -45,8 +45,8 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
 
     if (silent) {
         ++silent_streak_;
-        // Brief pause (<1.0s) while LOCKED should coast instead of immediately dropping display
-        if (old.state == TrackerState::LOCKED && silent_streak_ < 2 && now < old.expires) {
+        // Brief pause (<2.0s) while LOCKED should coast instead of immediately dropping display
+        if (old.state == TrackerState::LOCKED && silent_streak_ < 4 && now < old.expires) {
             return line_;
         }
         // BroadcastSpeechTracker: silence invalidates display, retains anchor for quick local re-verify

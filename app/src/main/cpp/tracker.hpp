@@ -16,13 +16,13 @@ enum class TrackerState : int {
 
 struct TrackerConfig {
     double interval = 0.5;
-    double coast = 2.0;        // 2.0s anti-dropout hold for far-field mic
+    double coast = 5.0;        // 5.0s anti-dropout hold for far-field mic
     double silence_db = -70.0;
     int confirm = 2;
     double jump = 0.65;
     double slew = 0.07;
     double track_error = 0.24;
-    double track_memory = 2.0;
+    double track_memory = 5.0;
 };
 
 struct Timeline {

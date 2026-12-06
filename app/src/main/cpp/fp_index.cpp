@@ -231,6 +231,7 @@ EvidenceResult MatcherWorkspace::match_window(
 
     // Helper to look up votes for exact key via binary search in votes_
     auto collect_pair_hits = [&](uint32_t n, int32_t d, double span_sec, double fresh_frame,
+                                 uint32_t min_fresh_ends,
                                  uint32_t& out_distinct, double& out_age, double& out_pos) -> bool {
         const double pos = static_cast<double>(d) * frame_sec + dur;
         const double track_dur = index.track_duration(n);
@@ -262,7 +263,7 @@ EvidenceResult MatcherWorkspace::match_window(
 
         std::sort(scratch_ends_.begin(), scratch_ends_.end());
         scratch_ends_.erase(std::unique(scratch_ends_.begin(), scratch_ends_.end()), scratch_ends_.end());
-        if (scratch_ends_.size() < 2) return false;
+        if (scratch_ends_.size() < min_fresh_ends) return false;
 
         std::sort(scratch_hashes_.begin(), scratch_hashes_.end());
         scratch_hashes_.erase(std::unique(scratch_hashes_.begin(), scratch_hashes_.end()), scratch_hashes_.end());
@@ -320,7 +321,7 @@ EvidenceResult MatcherWorkspace::match_window(
         uint32_t distinct = 0;
         double age = 0.0;
         double pos = 0.0;
-        if (collect_pair_hits(n, d, 0.22, fresh_frame, distinct, age, pos)) {
+        if (collect_pair_hits(n, d, 0.22, fresh_frame, 2, distinct, age, pos)) {
             ranked_.push_back({distinct, n, d, age, pos});
             std::sort(ranked_.begin(), ranked_.end(), [](const Candidate& a, const Candidate& b) {
                 return a.distinct_hashes > b.distinct_hashes;
@@ -345,6 +346,7 @@ EvidenceResult MatcherWorkspace::match_window(
     if (expected_track > 0) {
         const int32_t center_d = static_cast<int32_t>(std::llround((expected_pos - dur) / frame_sec));
         const int32_t radius = static_cast<int32_t>(std::floor(cfg.jump / frame_sec));
+        const double cont_fresh_frame = (dur - 1.2) / frame_sec;
         uint32_t best_cont_distinct = 0;
         Candidate best_cont{};
         for (const auto& b : bins_) {
@@ -354,7 +356,7 @@ EvidenceResult MatcherWorkspace::match_window(
             uint32_t distinct = 0;
             double age = 0.0;
             double pos = 0.0;
-            if (collect_pair_hits(expected_track, d, 0.16, fresh_frame, distinct, age, pos)) {
+            if (collect_pair_hits(expected_track, d, 0.10, cont_fresh_frame, 1, distinct, age, pos)) {
                 if (distinct >= static_cast<uint32_t>(cfg.track_votes) && distinct > best_cont_distinct) {
                     best_cont_distinct = distinct;
                     best_cont = {distinct, expected_track, d, age, pos};
