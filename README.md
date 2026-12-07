@@ -57,6 +57,10 @@
 
 本项目的 **[Releases 页面](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases)** 分为 **APK 安装包** 与 **资源包** 两个独立发布版本，请按需下载：
 
+> **国内网盘分流下载（夸克网盘）**
+> - **链接**：[https://pan.quark.cn/s/598e614c31fb?pwd=cjbY](https://pan.quark.cn/s/598e614c31fb?pwd=cjbY)
+> - **提取码**：`cjbY`
+
 ### 1. 普通玩家（直接装手机使用）
 - **基础使用（电台 / 音乐 / NPC 对话）**：
   - 只需下载 **`APK` Release** 中的 `app-release.apk` 安装即可，**已内置全部基础库，开箱即用**，无需下载 `base_packs.zip`。
