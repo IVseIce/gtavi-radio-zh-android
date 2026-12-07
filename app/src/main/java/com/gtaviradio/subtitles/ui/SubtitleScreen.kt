@@ -80,6 +80,19 @@ fun SubtitleScreen(
         hudVisible = false
     }
 
+    var centerStatusVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(uiState.engineState, uiState.statusMessage, interactionTick, uiState.cues.isEmpty()) {
+        if (uiState.cues.isEmpty()) {
+            centerStatusVisible = true
+            if (uiState.engineState != EngineState.LOADING && uiState.engineState != EngineState.ERROR) {
+                delay(3500L)
+                centerStatusVisible = false
+            }
+        } else {
+            centerStatusVisible = false
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -186,13 +199,19 @@ fun SubtitleScreen(
                 }
             }
         } else {
-            // Subtle centered status when searching / lost (low alpha for OLED)
-            Text(
-                text = uiState.statusMessage,
-                color = Color.White.copy(alpha = 0.28f),
-                fontSize = 16.sp,
+            // Subtle centered status when searching / lost; auto-fades to pure OLED black after 3.5s
+            AnimatedVisibility(
+                visible = centerStatusVisible,
+                enter = fadeIn(tween(250)),
+                exit = fadeOut(tween(800)),
                 modifier = Modifier.align(Alignment.Center)
-            )
+            ) {
+                Text(
+                    text = uiState.statusMessage,
+                    color = Color.White.copy(alpha = 0.28f),
+                    fontSize = 16.sp
+                )
+            }
         }
 
         // Auto-fading HUD (status pill + settings button)
