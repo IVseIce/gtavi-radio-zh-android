@@ -110,10 +110,18 @@ private:
     bool decode_packet(const uint8_t* packet, size_t size, Spectrum& out_spec);
 };
 
+struct PoliceConfig {
+    uint32_t nomin_min_votes = 4;
+    double nomin_fresh_sec = 1.0;
+    size_t nomin_max_candidates = 8;
+    int num_phases = 4;
+    bool extreme_mode = true;
+};
+
 /**
  * Two-stage police dispatch recognizer:
- *   Stage 1: TargetExtractor('combined') + raw dual-lane nomination against 1.12M-track FpIndex.
- *   Stage 2: Gain-invariant NCC verification against WVT1 DCT templates + SPF1 spectral fallback.
+ *   Stage 1: TargetExtractor('combined') + raw multi-phase nomination against 1.12M-track FpIndex.
+ *   Stage 2: Gain-invariant NCC (WVT1) + 650Hz HPF + SPF1 spectral + Phase-invariant BandEnvelopeNCC.
  */
 class PoliceMatcher {
 public:
@@ -130,6 +138,8 @@ public:
     bool is_open() const noexcept { return index_ && index_->is_open() && dct_.is_open(); }
     double track_duration(uint32_t n) const noexcept { return index_ ? index_->track_duration(n) : 0.0; }
 
+    void set_config(const PoliceConfig& cfg) noexcept { cfg_ = cfg; }
+
     MatchResult match_window(
         MatcherWorkspace& workspace,
         AudfprintExtractor& extractor,
@@ -137,6 +147,19 @@ public:
         size_t count,
         double end_time,
         uint32_t police_lib_index);
+
+    /** Direct phase-invariant 3-band envelope verifier (public for unit benchmark verification). */
+    struct EnvCheck {
+        bool ok = false;
+        double correlation = 0.0;
+        double position = 0.0;
+        double decoy_floor = 0.0;
+    };
+    static EnvCheck verify_band_envelope_ncc(
+        const std::vector<float>& q_filt,
+        const std::vector<float>& ref_filt,
+        double pos_sec,
+        bool extreme_mode);
 
 private:
     struct WvtCheck {
@@ -152,6 +175,7 @@ private:
         double position = 0.0;
     };
 
+    PoliceConfig cfg_{};
     std::shared_ptr<FpIndex> index_;
     DctTemplateReader dct_;
     SpectralTemplateReader spectral_;

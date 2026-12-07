@@ -336,6 +336,14 @@ private fun StatusPill(uiState: SubtitleUiState) {
                 .background(dotColor)
         )
         Spacer(Modifier.width(8.dp))
+        if (uiState.activeDomainTag.isNotBlank()) {
+            Text(
+                text = "[${uiState.activeDomainTag}] ",
+                color = Color(0xFFFF85B3),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
         Text(
             text = uiState.statusMessage,
             color = Color.White.copy(alpha = 0.88f),
@@ -362,7 +370,11 @@ private fun StatusPill(uiState: SubtitleUiState) {
             if (uiState.matchMs > 0f) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "${uiState.matchMs.toInt()}ms",
+                    text = if (uiState.hardwareSummaryBadge.isNotBlank()) {
+                        "${uiState.hardwareSummaryBadge} · ${uiState.matchMs.toInt()}ms"
+                    } else {
+                        "${uiState.matchMs.toInt()}ms"
+                    },
                     color = Color.White.copy(alpha = 0.45f),
                     fontSize = 11.sp
                 )

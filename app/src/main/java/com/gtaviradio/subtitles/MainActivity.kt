@@ -26,6 +26,7 @@ import com.gtaviradio.subtitles.data.ResourcePackInfo
 import com.gtaviradio.subtitles.data.ResourcePackManager
 import com.gtaviradio.subtitles.data.SettingsRepository
 import com.gtaviradio.subtitles.data.SubtitleSettings
+import com.gtaviradio.subtitles.ui.DebugPanelDialog
 import com.gtaviradio.subtitles.ui.PoliceImportState
 import com.gtaviradio.subtitles.ui.SettingsSheet
 import com.gtaviradio.subtitles.ui.SubtitleScreen
@@ -34,13 +35,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private val controller = RecognitionController()
+    private lateinit var controller: RecognitionController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveMode()
 
+        controller = RecognitionController(applicationContext)
         val packManager = ResourcePackManager(applicationContext)
         val policeImporter = PolicePackImporter(applicationContext)
         val settingsRepo = SettingsRepository(applicationContext)
@@ -48,9 +50,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             val uiState by controller.uiState.collectAsState()
-            val settings by settingsRepo.settingsFlow.collectAsState(initial = SubtitleSettings())
+            val loadedSettings by settingsRepo.settingsFlow.collectAsState(initial = null)
+            val settings = loadedSettings ?: SubtitleSettings()
             var packs by remember { mutableStateOf<List<ResourcePackInfo>>(emptyList()) }
             var showSettings by remember { mutableStateOf(false) }
+            var showDebugPanel by remember { mutableStateOf(false) }
             var policeImportState by remember { mutableStateOf<PoliceImportState>(PoliceImportState.Idle) }
 
             val zipPickerLauncher = rememberLauncherForActivityResult(
@@ -89,8 +93,8 @@ class MainActivity : ComponentActivity() {
                 hasMicPermission = granted
             }
 
-            LaunchedEffect(settings) {
-                controller.updateSettings(settings)
+            LaunchedEffect(loadedSettings) {
+                loadedSettings?.let { controller.updateSettings(it) }
             }
 
             LaunchedEffect(Unit) {
@@ -103,20 +107,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(packs, settings.enableRadio, settings.enableMusic, settings.enableNpc, settings.enablePolice) {
+            LaunchedEffect(
+                packs,
+                loadedSettings?.enableRadio,
+                loadedSettings?.enableMusic,
+                loadedSettings?.enableNpc,
+                loadedSettings?.enablePolice
+            ) {
+                val activeSettings = loadedSettings ?: return@LaunchedEffect
                 if (packs.isEmpty()) return@LaunchedEffect
                 val enabled = packs.filter { p ->
                     when (p.id) {
-                        "radio" -> settings.enableRadio
-                        "music" -> settings.enableMusic
-                        "npc" -> settings.enableNpc
-                        "police" -> settings.enablePolice
+                        "radio" -> activeSettings.enableRadio
+                        "music" -> activeSettings.enableMusic
+                        "npc" -> activeSettings.enableNpc
+                        "police" -> activeSettings.enablePolice
                         else -> false
                     }
                 }
                 withContext(Dispatchers.IO) {
                     controller.loadPacks(enabled)
                 }
+                controller.updateSettings(activeSettings)
                 if (hasMicPermission && enabled.isNotEmpty()) {
                     controller.start()
                 }
@@ -149,6 +161,7 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     packs = packs,
                     policeImportState = policeImportState,
+                    hardwareBadge = uiState.hardwareSummaryBadge,
                     onImportPoliceZip = {
                         zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     },
@@ -159,12 +172,30 @@ class MainActivity : ComponentActivity() {
                             packs = withContext(Dispatchers.IO) { packManager.listInstalledPacks() }
                         }
                     },
+                    onOpenDebugPanel = {
+                        showSettings = false
+                        showDebugPanel = true
+                    },
                     onUpdate = { transform ->
                         scope.launch { settingsRepo.update(transform) }
                     },
                     onDismiss = { showSettings = false }
                 )
             }
+
+            if (showDebugPanel) {
+                DebugPanelDialog(
+                    onResetProbeCache = { controller.resetAudioProbeCache() },
+                    onDismiss = { showDebugPanel = false }
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::controller.isInitialized) {
+            controller.onForegroundResumed()
         }
     }
 

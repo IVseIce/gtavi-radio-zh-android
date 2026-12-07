@@ -7,6 +7,8 @@
 
 namespace gamesub {
 
+class SpectralDenoiser;
+
 /**
  * Exact C++20 port of GameSub's audfprint 20-bit landmark extractor
  * (vendor/landmark.py + vendor/stft.py).
@@ -27,6 +29,16 @@ namespace gamesub {
 struct HashTime {
     uint32_t hash; // 20-bit audfprint hash
     int32_t time;  // STFT frame index
+};
+
+struct ExtractOptions {
+    double density = 70.0;
+    int max_pks_per_frame = 5;
+    bool denoise_mcra = false;
+    bool stratified_eq = false;
+    bool temporal_whitening = false;
+    SpectralDenoiser* denoiser = nullptr;
+    bool update_denoiser_state = true;
 };
 
 class AudfprintExtractor {
@@ -62,6 +74,17 @@ public:
      */
     void extract_combined(const float* pcm, size_t count, std::vector<HashTime>& out_hashes);
 
+    /** 4-band equalized pruning (150-650, 650-1400, 1400-2500, 2500-4500 Hz) against severe speaker EQ tilt. */
+    void extract_stratified_eq(const float* pcm, size_t count, std::vector<HashTime>& out_hashes,
+                               bool denoise_mcra = false, SpectralDenoiser* denoiser = nullptr);
+
+    /** High-density (max_pks=10, density=180) extraction for masked continuation recovery. */
+    void extract_dense_continuation(const float* pcm, size_t count, std::vector<HashTime>& out_hashes);
+
+    /** Unified parameterized entry point used by all extraction modes. */
+    void extract_with_options(const float* pcm, size_t count, const ExtractOptions& opts,
+                              std::vector<HashTime>& out_hashes);
+
 private:
     struct Peak {
         int32_t col;
@@ -87,8 +110,10 @@ private:
 
     void fft512(std::array<double, kNfft>& re, std::array<double, kNfft>& im) const noexcept;
     void spread_peaks_vec(const double* vec, int bin_start, int bin_end, double* out_thresh) const noexcept;
-    void prune_band(int bin_start, int bin_end, size_t cols);
-    bool compute_log_sgram(const float* pcm, size_t count, size_t& out_cols);
+    void prune_band(int bin_start, int bin_end, size_t cols, int max_pks_per_frame = kMaxPksPerFrame);
+    bool compute_log_sgram(const float* pcm, size_t count, size_t& out_cols,
+                           bool denoise_mcra = false, SpectralDenoiser* denoiser = nullptr,
+                           bool update_denoiser = true);
     void collect_hashes(size_t cols, std::vector<HashTime>& out_hashes);
 };
 

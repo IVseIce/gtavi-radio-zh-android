@@ -1,9 +1,6 @@
 package com.gtaviradio.subtitles.audio
 
-import android.annotation.SuppressLint
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -43,11 +40,14 @@ data class SubtitleUiState(
     val votes: Int = 0,
     val confidence: Float = 0f,
     val packName: String = "",
-    val isRunning: Boolean = false
+    val isRunning: Boolean = false,
+    val activeDomainTag: String = "",
+    val hardwareSummaryBadge: String = ""
 )
 
-class RecognitionController {
+class RecognitionController(context: Context) {
     private val engine = NativeEngine()
+    private val captureManager = AudioCaptureManager(context.applicationContext)
     private val _uiState = MutableStateFlow(SubtitleUiState())
     val uiState: StateFlow<SubtitleUiState> = _uiState.asStateFlow()
 
@@ -56,16 +56,23 @@ class RecognitionController {
     private var workerThread: Thread? = null
 
     @Volatile private var indexHandles: LongArray = LongArray(0)
+    @Volatile private var libRoles: IntArray = IntArray(0)
     @Volatile private var sessionHandle: Long = 0L
+    @Volatile private var activeSampleRate: Int = 0
+    @Volatile private var activeChannels: Int = 0
     @Volatile private var subtitleRepos: List<SubtitleRepository> = emptyList()
     @Volatile private var loadedPacks: List<ResourcePackInfo> = emptyList()
     @Volatile private var loadedSignature: String = ""
     @Volatile private var policePack: ResourcePackInfo? = null
     @Volatile private var policeLibIndex: Int = -1
     @Volatile private var policeDurations: DoubleArray? = null
+    @Volatile private var npcConversationsPath: String? = null
     @Volatile private var currentSettings = SubtitleSettings()
+    @Volatile private var activeTierBadge: String = ""
 
-    // Shared lock state between worker (500ms) and display tick (60ms when locked)
+    private val sessionLock = Any()
+
+    // Shared lock state between worker and display tick (60ms interpolation)
     private val stateLock = Any()
     private var lastEngineState = EngineState.SEARCHING
     private var lastLibIndex = 0
@@ -76,17 +83,32 @@ class RecognitionController {
     private var lastMatchMs = 0f
     private var lastVotes = 0
     private var lastConfidence = 0f
+    private var lastActiveDomain = 0
+    private var lastMatchStage = 0
+    private var lastHitViewId = 0
+    private var lastEffChannels = 1
+    private var lastPhysChannels = 1
+    private var lastFakeStereo = false
+    private var lastTauSamples = 0.0
+    private var lastTauMs = 0.0
+    private var lastCoherence = 0.0
+    private var lastVoiceSnrDb = 0.0
+    private var lastStepEmaMs = 0.0
+    private var lastThrottleLevel = 0
+    private var lastWorkerThreads = 1
+    private var lastCtxActive = false
+    private var lastCtxSlot = 0
     private var monotonicLib = -1
     private var monotonicTrack = -1
     private var monotonicPos = 0.0
 
     fun loadPacks(packs: List<ResourcePackInfo>) {
-        val sig = packs.joinToString(",") { "${it.id}:${it.edition}" }
-        if (sig.isNotEmpty() && sig == loadedSignature) {
-            return
-        }
-        stop()
+        val sig = packs.joinToString(",") { "${it.id}:${it.edition}:${it.conversationsFile != null}" }
         synchronized(this) {
+            if (sig.isNotEmpty() && sig == loadedSignature) {
+                return
+            }
+            stop()
             loadedSignature = sig
             closeResources()
             if (packs.isEmpty()) {
@@ -104,10 +126,13 @@ class RecognitionController {
                 packName = names
             )
             val regularHandles = ArrayList<Long>(packs.size)
+            val regularRoles = ArrayList<Int>(packs.size)
             val repos = ArrayList<SubtitleRepository>(packs.size)
             var foundPolice: ResourcePackInfo? = null
             var foundPoliceIdx = -1
             var foundPoliceDurs: DoubleArray? = null
+            var foundConvPath: String? = null
+
             for (i in packs.indices) {
                 val pack = packs[i]
                 val repo = SubtitleRepository(pack.subtitlesDbFile)
@@ -133,14 +158,20 @@ class RecognitionController {
                 }
                 engine.nativeSetTrackDurations(idx, durations)
                 regularHandles.add(idx)
+                regularRoles.add(if (pack.id == "npc") 1 else 0)
                 repos.add(repo)
+                if (pack.id == "npc") {
+                    foundConvPath = pack.conversationsFile?.absolutePath
+                }
                 Log.i("GameSub", "Loaded pack[$i]: ${pack.id} (${pack.tracks} tracks)")
             }
             subtitleRepos = repos
             indexHandles = regularHandles.toLongArray()
+            libRoles = regularRoles.toIntArray()
             policePack = foundPolice
             policeLibIndex = foundPoliceIdx
             policeDurations = foundPoliceDurs
+            npcConversationsPath = foundConvPath
             loadedPacks = packs
             _uiState.value = _uiState.value.copy(
                 engineState = EngineState.SEARCHING,
@@ -152,6 +183,7 @@ class RecognitionController {
 
     fun updateSettings(settings: SubtitleSettings) {
         currentSettings = settings
+        captureManager.setPolicy(settings.micPolicy)
         val sess = sessionHandle
         if (sess != 0L) {
             engine.nativeConfigure(
@@ -161,47 +193,27 @@ class RecognitionController {
                 1.55,
                 settings.micGain.toDouble()
             )
+            engine.nativeConfigureAdvanced(
+                sess,
+                settings.sensitivityLevel.code,
+                settings.micPolicy.code
+            )
             engine.nativeSetPoliceEnabled(sess, settings.enablePolice)
         }
     }
 
-    @SuppressLint("MissingPermission")
+    fun resetAudioProbeCache() {
+        captureManager.clearProbeCacheAndRestart()
+    }
+
+    fun onForegroundResumed() {
+        captureManager.onForegroundResumed()
+    }
+
     fun start() {
         if (running.get() || (indexHandles.isEmpty() && policePack == null)) return
-        val (recorder, sampleRate) = createAudioRecord() ?: run {
-            _uiState.value = _uiState.value.copy(
-                engineState = EngineState.ERROR,
-                statusMessage = "麦克风初始化失败"
-            )
-            return
-        }
 
-        val sess = engine.nativeCreateSession(indexHandles, sampleRate)
-        if (sess == 0L) {
-            recorder.release()
-            _uiState.value = _uiState.value.copy(
-                engineState = EngineState.ERROR,
-                statusMessage = "识别会话创建失败"
-            )
-            return
-        }
-        sessionHandle = sess
-        val s = currentSettings
-        engine.nativeConfigure(sess, s.silenceDb.toDouble(), 9, 1.55, s.micGain.toDouble())
-        val pol = policePack
-        val polDurs = policeDurations
-        if (pol != null && polDurs != null && policeLibIndex >= 0) {
-            val ok = engine.nativeAttachPolicePack(
-                sess,
-                pol.fpIndexFile.absolutePath,
-                pol.packDir.absolutePath,
-                polDurs,
-                policeLibIndex
-            )
-            engine.nativeSetPoliceEnabled(sess, ok && s.enablePolice)
-            Log.i("GameSub", "Attached police pack ok=$ok enabled=${s.enablePolice}")
-        }
-
+        captureManager.setPolicy(currentSettings.micPolicy)
         running.set(true)
         synchronized(stateLock) {
             lastEngineState = EngineState.SEARCHING
@@ -213,62 +225,103 @@ class RecognitionController {
 
         captureThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            val buf = ShortArray(2048)
-            try {
-                recorder.startRecording()
-                while (running.get()) {
-                    val read = recorder.read(buf, 0, buf.size)
-                    if (read > 0) {
-                        engine.nativePushPcm16(sess, buf, read)
-                    } else if (read < 0) {
-                        Thread.sleep(20)
+            captureManager.runCaptureLoop(object : CaptureStreamListener {
+                override fun onStreamStarted(tier: CaptureTier) {
+                    activeTierBadge = "${tier.sampleRate / 1000}k·${tier.channels}ch"
+                    ensureNativeSessionForStream(tier.sampleRate, tier.channels)
+                }
+
+                override fun onPcm16Frames(samples: ShortArray, frames: Int) {
+                    val s = sessionHandle
+                    if (s != 0L && frames > 0) {
+                        engine.nativePushInterleavedPcm16(s, samples, frames)
                     }
                 }
-            } catch (_: Throwable) {
-            } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-            }
+
+                override fun onFloatFrames(samples: FloatArray, frames: Int) {
+                    val s = sessionHandle
+                    if (s != 0L && frames > 0) {
+                        engine.nativePushInterleavedFloat(s, samples, frames)
+                    }
+                }
+
+                override fun onCaptureFatal(message: String) {
+                    _uiState.value = _uiState.value.copy(
+                        engineState = EngineState.ERROR,
+                        statusMessage = message
+                    )
+                }
+            })
         }, "AudioCapture").apply { start() }
 
         workerThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            val stepOut = DoubleArray(9)
+            val stepOut = DoubleArray(24)
             var nextStepMs = SystemClock.elapsedRealtime()
+            var debugTick = 0
 
             while (running.get()) {
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs >= nextStepMs) {
-                    val nowSec = nowMs / 1000.0
-                    engine.nativeStep(sess, nowSec, stepOut)
-                    val st = when (stepOut[0].toInt()) {
-                        1 -> EngineState.SWITCHING
-                        2 -> EngineState.LOCKED
-                        3 -> EngineState.LOST
-                        else -> EngineState.SEARCHING
-                    }
-                    val newTrackN = stepOut[1].toInt()
-                    val newPosSec = stepOut[2]
-                    val newLibIdx = stepOut[8].toInt()
-                    synchronized(stateLock) {
-                        val sameLockedTrack = st == EngineState.LOCKED &&
-                            lastEngineState == EngineState.LOCKED &&
-                            newLibIdx == lastLibIndex &&
-                            newTrackN == lastTrackN
-                        val posChanged = kotlin.math.abs(newPosSec - lastPosSec) > 1e-4
-                        lastEngineState = st
-                        lastTrackN = newTrackN
-                        lastPosSec = newPosSec
-                        lastConfidence = stepOut[3].toFloat()
-                        lastVotes = stepOut[4].toInt()
-                        lastLevelDb = stepOut[5].toFloat()
-                        lastMatchMs = stepOut[6].toFloat()
-                        lastLibIndex = newLibIdx
-                        if (!sameLockedTrack || posChanged) {
-                            lastStampSec = nowSec
+                    val sess = sessionHandle
+                    if (sess != 0L) {
+                        val nowSec = nowMs / 1000.0
+                        engine.nativeStep(sess, nowSec, stepOut)
+                        val st = when (stepOut[0].toInt()) {
+                            1 -> EngineState.SWITCHING
+                            2 -> EngineState.LOCKED
+                            3 -> EngineState.LOST
+                            else -> EngineState.SEARCHING
+                        }
+                        val newTrackN = stepOut[1].toInt()
+                        val newPosSec = stepOut[2]
+                        val newLibIdx = stepOut[8].toInt()
+                        synchronized(stateLock) {
+                            val sameLockedTrack = st == EngineState.LOCKED &&
+                                lastEngineState == EngineState.LOCKED &&
+                                newLibIdx == lastLibIndex &&
+                                newTrackN == lastTrackN
+                            val posChanged = kotlin.math.abs(newPosSec - lastPosSec) > 1e-4
+                            lastEngineState = st
+                            lastTrackN = newTrackN
+                            lastPosSec = newPosSec
+                            lastConfidence = stepOut[3].toFloat()
+                            lastVotes = stepOut[4].toInt()
+                            lastLevelDb = stepOut[5].toFloat()
+                            lastMatchMs = stepOut[6].toFloat()
+                            lastLibIndex = newLibIdx
+                            lastActiveDomain = stepOut[9].toInt()
+                            lastMatchStage = stepOut[10].toInt()
+                            lastHitViewId = stepOut[11].toInt()
+                            lastEffChannels = stepOut[12].toInt()
+                            lastPhysChannels = stepOut[13].toInt()
+                            lastFakeStereo = stepOut[14] >= 0.5
+                            lastTauSamples = stepOut[15]
+                            lastTauMs = stepOut[16]
+                            lastCoherence = stepOut[17]
+                            lastVoiceSnrDb = stepOut[18]
+                            lastStepEmaMs = stepOut[19]
+                            lastThrottleLevel = stepOut[20].toInt()
+                            lastWorkerThreads = stepOut[21].toInt()
+                            lastCtxActive = stepOut[22] >= 0.5
+                            lastCtxSlot = stepOut[23].toInt()
+                            if (!sameLockedTrack || posChanged) {
+                                lastStampSec = nowSec
+                            }
+                        }
+
+                        if (++debugTick % 2 == 0) {
+                            val report = engine.nativeDrainDebugReport(sess)
+                            publishDebugTelemetry(report)
                         }
                     }
-                    val intervalMs = if (policePack != null && currentSettings.enablePolice) 250L else 500L
+
+                    val s = currentSettings
+                    val intervalMs = when {
+                        policePack != null && s.enablePolice -> 250L
+                        s.sensitivityLevel.code == 2 -> 420L
+                        else -> 500L
+                    }
                     nextStepMs += intervalMs
                     if (nextStepMs <= nowMs) {
                         nextStepMs = nowMs + intervalMs
@@ -281,7 +334,7 @@ class RecognitionController {
                 } else if (policePack != null && currentSettings.enablePolice) {
                     80L
                 } else {
-                    150L
+                    140L
                 }
                 try {
                     Thread.sleep(sleepMs)
@@ -290,6 +343,114 @@ class RecognitionController {
                 }
             }
         }, "RecognitionWorker").apply { start() }
+    }
+
+    private fun ensureNativeSessionForStream(sampleRate: Int, channels: Int) {
+        synchronized(sessionLock) {
+            if (sessionHandle != 0L && activeSampleRate == sampleRate && activeChannels == channels) {
+                return
+            }
+            val old = sessionHandle
+            sessionHandle = 0L
+            if (old != 0L) {
+                engine.nativeDestroySession(old)
+            }
+
+            val sess = engine.nativeCreateSessionEx(indexHandles, libRoles, sampleRate, channels)
+            if (sess == 0L) {
+                _uiState.value = _uiState.value.copy(
+                    engineState = EngineState.ERROR,
+                    statusMessage = "识别会话创建失败"
+                )
+                return
+            }
+            val s = currentSettings
+            engine.nativeConfigure(sess, s.silenceDb.toDouble(), 9, 1.55, s.micGain.toDouble())
+            engine.nativeConfigureAdvanced(sess, s.sensitivityLevel.code, s.micPolicy.code)
+
+            val convPath = npcConversationsPath
+            if (!convPath.isNullOrBlank()) {
+                val cOk = engine.nativeAttachNpcConversations(sess, convPath)
+                Log.i("GameSub", "Attached GSCNV1 conversations ok=$cOk")
+            }
+
+            val pol = policePack
+            val polDurs = policeDurations
+            if (pol != null && polDurs != null && policeLibIndex >= 0) {
+                val ok = engine.nativeAttachPolicePack(
+                    sess,
+                    pol.fpIndexFile.absolutePath,
+                    pol.packDir.absolutePath,
+                    polDurs,
+                    policeLibIndex
+                )
+                engine.nativeSetPoliceEnabled(sess, ok && s.enablePolice)
+                Log.i("GameSub", "Attached police pack ok=$ok enabled=${s.enablePolice}")
+            }
+
+            activeSampleRate = sampleRate
+            activeChannels = channels
+            sessionHandle = sess
+        }
+    }
+
+    private fun publishDebugTelemetry(nativeReport: String) {
+        val s = currentSettings
+        val stageName = stageNameOf(lastMatchStage)
+        val viewName = when {
+            lastEffChannels >= 2 && lastHitViewId == 0 -> "Beam_GCC"
+            lastEffChannels >= 2 && lastHitViewId == 1 -> "Beam_Coh"
+            else -> "Ch$lastHitViewId"
+        }
+        val trkSummary = if (lastEngineState == EngineState.LOCKED && lastTrackN > 0) {
+            "lib=$lastLibIndex trk=#$lastTrackN pos=${String.format("%.2f", lastPosSec)}s votes=$lastVotes"
+        } else {
+            "未锁定"
+        }
+        val ctxText = if (lastCtxActive) "已锚定 · 槽位 #$lastCtxSlot" else "待触发"
+
+        DebugDiagnostics.updateEngine(
+            sensitivityLabel = s.sensitivityLevel.label,
+            micPolicyLabel = s.micPolicy.label,
+            silenceDb = s.silenceDb,
+            micGain = s.micGain,
+            syncOffsetMs = s.syncOffsetMs,
+            loadedPacksSummary = loadedPacks.joinToString(", ") { "${it.id}(${it.tracks})" },
+            workerThreads = lastWorkerThreads,
+            throttleLevel = lastThrottleLevel,
+            stepEmaMs = lastStepEmaMs,
+            lastStepMs = lastMatchMs.toDouble(),
+            physicalChannels = lastPhysChannels,
+            effectiveChannels = lastEffChannels,
+            fakeStereo = lastFakeStereo,
+            tauSamples = lastTauSamples,
+            tauMs = lastTauMs,
+            coherence = lastCoherence,
+            rawLevelDb = lastLevelDb.toDouble(),
+            voiceSnrDb = lastVoiceSnrDb,
+            activeDomain = if (lastActiveDomain == 1) "FG 前景语音" else "BG 背景电台",
+            engineStateLabel = lastEngineState.name,
+            hitViewName = viewName,
+            matchStageName = stageName,
+            activeTrackSummary = trkSummary,
+            ctxSummary = ctxText,
+            nativeReportRaw = nativeReport
+        )
+    }
+
+    private fun stageNameOf(stage: Int): String = when (stage) {
+        0 -> "Fast2.35s"
+        1 -> "Long4.5s"
+        2 -> "EQ4Band"
+        3 -> "MCRA"
+        4 -> "DenseCont"
+        5 -> "CtxScoped"
+        6 -> "CtxPred"
+        7 -> "PoliceWVT1"
+        8 -> "PoliceHPF650"
+        9 -> "PoliceSPF1"
+        10 -> "PoliceEnvNCC"
+        else -> "Stage$stage"
     }
 
     private fun publishUiTick() {
@@ -302,6 +463,9 @@ class RecognitionController {
         val matchMs: Float
         val votes: Int
         val conf: Float
+        val domain: Int
+        val effCh: Int
+        val fakeSt: Boolean
 
         synchronized(stateLock) {
             st = lastEngineState
@@ -313,6 +477,14 @@ class RecognitionController {
             matchMs = lastMatchMs
             votes = lastVotes
             conf = lastConfidence
+            domain = lastActiveDomain
+            effCh = lastEffChannels
+            fakeSt = lastFakeStereo
+        }
+
+        val hwBadge = buildString {
+            append(activeTierBadge)
+            if (effCh >= 2) append("·阵$effCh") else if (fakeSt) append("·镜像合并")
         }
 
         val repos = subtitleRepos
@@ -345,6 +517,7 @@ class RecognitionController {
                 track.stationEn.isNotEmpty() -> track.stationEn
                 else -> track.title
             }
+            val domainTag = if (domain == 1) "前景" else ""
             _uiState.value = SubtitleUiState(
                 engineState = st,
                 statusMessage = station.ifEmpty { "已锁定" },
@@ -362,7 +535,9 @@ class RecognitionController {
                 votes = votes,
                 confidence = conf,
                 packName = packNames,
-                isRunning = true
+                isRunning = true,
+                activeDomainTag = domainTag,
+                hardwareSummaryBadge = hwBadge
             )
         } else {
             _uiState.value = SubtitleUiState(
@@ -382,77 +557,53 @@ class RecognitionController {
                 votes = votes,
                 confidence = conf,
                 packName = packNames,
-                isRunning = true
+                isRunning = true,
+                activeDomainTag = "",
+                hardwareSummaryBadge = hwBadge
             )
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun createAudioRecord(): Pair<AudioRecord, Int>? {
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.MIC
-        )
-        val rates = listOf(48000, 16000, 44100)
-        for (rate in rates) {
-            val minBuf = AudioRecord.getMinBufferSize(
-                rate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) continue
-            val bufSize = maxOf(minBuf * 2, rate / 5 * 2) // >=200ms
-            for (src in sources) {
-                try {
-                    val rec = AudioRecord(
-                        src,
-                        rate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize
-                    )
-                    if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                        Log.i("GameSub", "AudioRecord initialized: source=$src rate=$rate bufBytes=$bufSize")
-                        return rec to rate
-                    }
-                    rec.release()
-                } catch (_: Throwable) {
-                }
-            }
-        }
-        return null
     }
 
     fun stop() {
         running.set(false)
+        captureManager.stop()
         captureThread?.interrupt()
         workerThread?.interrupt()
-        captureThread?.join(1000)
-        workerThread?.join(1000)
+        runCatching { captureThread?.join(900) }
+        runCatching { workerThread?.join(800) }
         captureThread = null
         workerThread = null
-        val sess = sessionHandle
-        if (sess != 0L) {
+        synchronized(sessionLock) {
+            val sess = sessionHandle
             sessionHandle = 0L
-            engine.nativeDestroySession(sess)
+            activeSampleRate = 0
+            activeChannels = 0
+            if (sess != 0L) {
+                engine.nativeDestroySession(sess)
+            }
         }
         _uiState.value = _uiState.value.copy(isRunning = false)
+    }
+
+    fun release() {
+        stop()
+        synchronized(this) {
+            closeResources()
+        }
     }
 
     private fun closeResources() {
         val handles = indexHandles
         indexHandles = LongArray(0)
-        for (h in handles) {
-            if (h != 0L) engine.nativeCloseIndex(h)
-        }
-        subtitleRepos.forEach { runCatching { it.close() } }
+        handles.forEach { engine.nativeCloseIndex(it) }
+        val repos = subtitleRepos
         subtitleRepos = emptyList()
+        repos.forEach { it.close() }
+        policePack = null
+        policeDurations = null
+        policeLibIndex = -1
+        npcConversationsPath = null
         loadedPacks = emptyList()
-    }
-
-    fun release() {
-        stop()
-        closeResources()
+        loadedSignature = ""
     }
 }

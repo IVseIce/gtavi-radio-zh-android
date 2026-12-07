@@ -63,6 +63,7 @@ private:
     int silent_streak_ = 0;
     int revision_ = 0;
 
+    void maintain_lock(const MatchResult& m, double pos, double now, double track_duration);
     void lock(const MatchResult& m, double pos, double now, double track_duration);
 };
 

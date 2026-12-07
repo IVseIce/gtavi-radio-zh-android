@@ -19,6 +19,19 @@ enum class LanguageMode(val label: String) {
     EN_ONLY("仅原文")
 }
 
+enum class SensitivityLevel(val code: Int, val label: String) {
+    STANDARD(0, "标准省电"),
+    BALANCED(1, "增强均衡"),
+    EXTREME(2, "极限高敏")
+}
+
+enum class MicPolicyOption(val code: Int, val label: String) {
+    AUTO_ADAPTIVE(0, "自动全兼容多麦阵列"),
+    TOP_OR_BACK_ONLY(1, "仅顶/背部麦"),
+    BOTTOM_ONLY(2, "仅底部主麦"),
+    SAFE_MONO(3, "安全兼容单麦")
+}
+
 data class SubtitleSettings(
     val languageMode: LanguageMode = LanguageMode.BILINGUAL,
     val fontSizeSp: Float = 28f,
@@ -34,7 +47,9 @@ data class SubtitleSettings(
     val enableRadio: Boolean = true,
     val enableMusic: Boolean = true,
     val enableNpc: Boolean = true,
-    val enablePolice: Boolean = false
+    val enablePolice: Boolean = false,
+    val sensitivityLevel: SensitivityLevel = SensitivityLevel.EXTREME,
+    val micPolicy: MicPolicyOption = MicPolicyOption.AUTO_ADAPTIVE
 )
 
 class SettingsRepository(private val context: Context) {
@@ -54,11 +69,19 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_MUSIC = booleanPreferencesKey("enable_music")
         val ENABLE_NPC = booleanPreferencesKey("enable_npc")
         val ENABLE_POLICE = booleanPreferencesKey("enable_police")
+        val SENSITIVITY_LEVEL = stringPreferencesKey("sensitivity_level")
+        val MIC_POLICY = stringPreferencesKey("mic_policy")
     }
 
     val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
         val modeName = p[Keys.LANGUAGE_MODE] ?: LanguageMode.BILINGUAL.name
         val mode = runCatching { LanguageMode.valueOf(modeName) }.getOrDefault(LanguageMode.BILINGUAL)
+        val sens = runCatching {
+            SensitivityLevel.valueOf(p[Keys.SENSITIVITY_LEVEL] ?: SensitivityLevel.EXTREME.name)
+        }.getOrDefault(SensitivityLevel.EXTREME)
+        val micPol = runCatching {
+            MicPolicyOption.valueOf(p[Keys.MIC_POLICY] ?: MicPolicyOption.AUTO_ADAPTIVE.name)
+        }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE)
         SubtitleSettings(
             languageMode = mode,
             fontSizeSp = p[Keys.FONT_SIZE_SP] ?: 28f,
@@ -74,7 +97,9 @@ class SettingsRepository(private val context: Context) {
             enableRadio = p[Keys.ENABLE_RADIO] ?: true,
             enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
             enableNpc = p[Keys.ENABLE_NPC] ?: true,
-            enablePolice = p[Keys.ENABLE_POLICE] ?: false
+            enablePolice = p[Keys.ENABLE_POLICE] ?: false,
+            sensitivityLevel = sens,
+            micPolicy = micPol
         )
     }
 
@@ -97,7 +122,13 @@ class SettingsRepository(private val context: Context) {
                 enableRadio = p[Keys.ENABLE_RADIO] ?: true,
                 enableMusic = p[Keys.ENABLE_MUSIC] ?: true,
                 enableNpc = p[Keys.ENABLE_NPC] ?: true,
-                enablePolice = p[Keys.ENABLE_POLICE] ?: false
+                enablePolice = p[Keys.ENABLE_POLICE] ?: false,
+                sensitivityLevel = runCatching {
+                    SensitivityLevel.valueOf(p[Keys.SENSITIVITY_LEVEL] ?: SensitivityLevel.EXTREME.name)
+                }.getOrDefault(SensitivityLevel.EXTREME),
+                micPolicy = runCatching {
+                    MicPolicyOption.valueOf(p[Keys.MIC_POLICY] ?: MicPolicyOption.AUTO_ADAPTIVE.name)
+                }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE)
             )
             val next = transform(current)
             p[Keys.LANGUAGE_MODE] = next.languageMode.name
@@ -115,6 +146,8 @@ class SettingsRepository(private val context: Context) {
             p[Keys.ENABLE_MUSIC] = next.enableMusic
             p[Keys.ENABLE_NPC] = next.enableNpc
             p[Keys.ENABLE_POLICE] = next.enablePolice
+            p[Keys.SENSITIVITY_LEVEL] = next.sensitivityLevel.name
+            p[Keys.MIC_POLICY] = next.micPolicy.name
         }
     }
 }

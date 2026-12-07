@@ -13,6 +13,7 @@ data class ResourcePackInfo(
     val cues: Int,
     val fpIndexFile: File,
     val subtitlesDbFile: File,
+    val conversationsFile: File? = null,
     val isExternal: Boolean = false
 ) {
     val packDir: File get() = fpIndexFile.parentFile!!
@@ -40,6 +41,8 @@ class ResourcePackManager(private val context: Context) {
             val assetPrefix = "packs/$packId"
             val assetManifestText = context.assets.open("$assetPrefix/manifest.json").bufferedReader().use { it.readText() }
             val assetEdition = JSONObject(assetManifestText).optString("edition", "")
+            val convTarget = File(targetDir, "conversations.bin")
+            val hasAssetConv = assetExists("$assetPrefix/conversations.bin")
 
             val needsCopy = !fpTarget.exists() || !subTarget.exists() || !manifestTarget.exists() ||
                 runCatching {
@@ -51,7 +54,14 @@ class ResourcePackManager(private val context: Context) {
                 onProgress?.invoke("正在释放 $packId 资源包...")
                 copyAsset("$assetPrefix/fp_index.bin", fpTarget)
                 copyAsset("$assetPrefix/subtitles.sqlite", subTarget)
+                if (hasAssetConv) {
+                    copyAsset("$assetPrefix/conversations.bin", convTarget)
+                }
                 manifestTarget.writeText(assetManifestText)
+            } else if (hasAssetConv && (!convTarget.exists() || convTarget.length() == 0L)) {
+                // Seamless upgrade path: extract newly bundled conversations.bin without touching large fp_index.bin
+                onProgress?.invoke("正在补充 $packId 上下文数据库...")
+                copyAsset("$assetPrefix/conversations.bin", convTarget)
             }
             loadPack(targetDir)?.let { result.add(it) }
         }
@@ -92,6 +102,7 @@ class ResourcePackManager(private val context: Context) {
             "police" -> "警用电台 (Police)"
             else -> dir.name
         }
+        val convFile = File(dir, "conversations.bin").takeIf { it.exists() && it.length() > 128L }
         return ResourcePackInfo(
             id = dir.name,
             name = displayName,
@@ -100,8 +111,15 @@ class ResourcePackManager(private val context: Context) {
             cues = cues,
             fpIndexFile = fp,
             subtitlesDbFile = sub,
+            conversationsFile = convFile,
             isExternal = dir.name == "police"
         )
+    }
+
+    private fun assetExists(assetPath: String): Boolean {
+        return runCatching {
+            context.assets.open(assetPath).use { true }
+        }.getOrDefault(false)
     }
 
     private fun copyAsset(assetPath: String, destFile: File) {

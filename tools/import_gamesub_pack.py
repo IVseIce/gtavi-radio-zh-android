@@ -12,10 +12,14 @@ import json
 import sqlite3
 import struct
 import time
+import unicodedata
+from collections import defaultdict
 from pathlib import Path
 import numpy as np
 
 MAGIC = b"GSFPIDX1"
+CONV_MAGIC = b"GSCNV1\x00\x00"
+CONV_HEADER_STRUCT = struct.Struct("<8s30I")
 VERSION = 1
 HASH_BITS = 20
 NUM_HASHES = 1 << HASH_BITS
@@ -51,6 +55,226 @@ def extract_display_names(kind: str, title: str, info_json: str | None) -> tuple
     cats = info.get("categories")
     category = cats[0] if isinstance(cats, list) and cats else kind
     return station_zh, station_en, category
+
+
+def _text_key(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+
+
+def build_conversations_bin(
+    conv_json_path: Path,
+    out_path: Path,
+    meta_items: dict[str, str],
+    id_to_n: dict[str, int],
+    n_to_dur: dict[int, float],
+    cues_by_n: dict[int, list[tuple[str, str]]],
+) -> dict[str, int]:
+    """Compile upstream conversations.json into mmap-friendly GSCNV1 binary."""
+    doc = json.loads(conv_json_path.read_text(encoding="utf-8"))
+    if doc.get("version") != 1:
+        raise ValueError("Unsupported conversations.json version")
+    for key in ("resource_id", "audio_revision"):
+        if not meta_items.get(key) or doc.get(key) != meta_items.get(key):
+            raise ValueError(f"conversations.json {key} differs from audio resource")
+
+    clips_doc: dict[str, dict] = doc["clips"]
+    max_track_n = max(id_to_n.values()) if id_to_n else 0
+    if set(clips_doc.keys()) != set(id_to_n.keys()):
+        raise ValueError("Conversation audio IDs differ from tracks table")
+
+    role_to_id: dict[str, int] = {}
+    voice_to_id: dict[str, int] = {}
+    ctx_to_id: dict[str, int] = {}
+    ctx_clips: dict[int, list[int]] = defaultdict(list)
+
+    for aid, clip in clips_doc.items():
+        if clip["acoustic_id"] not in id_to_n:
+            raise ValueError(f"Unknown acoustic_id {clip['acoustic_id']}")
+        cid = ctx_to_id.setdefault(clip["context"], len(ctx_to_id))
+        voice_to_id.setdefault(clip["voice"], len(voice_to_id))
+        ctx_clips[cid].append(id_to_n[aid])
+
+    for t in doc["topics"]:
+        for slot in t["slots"]:
+            role_to_id.setdefault(slot["role"], len(role_to_id))
+            for ch in slot["contexts"]:
+                ctx_to_id.setdefault(ch, len(ctx_to_id))
+
+    # Build consensus equivalence classes (0 = missing/invalid cue text)
+    consensus_map: dict[tuple[str, str], int] = {}
+    clip_consensus = [0] * (max_track_n + 1)
+    for aid, n in id_to_n.items():
+        cs = cues_by_n.get(n)
+        if not cs or any((not src.strip()) or (not zh.strip()) for src, zh in cs):
+            clip_consensus[n] = 0
+            continue
+        k = (
+            _text_key(" ".join(src for src, _ in cs)),
+            _text_key(" ".join(zh for _, zh in cs)),
+        )
+        if not k[0] or not k[1]:
+            clip_consensus[n] = 0
+            continue
+        clip_consensus[n] = consensus_map.setdefault(k, len(consensus_map) + 1)
+
+    # Flatten topics, slots, slot_contexts, and clip placements
+    string_buf = bytearray()
+    topic_records: list[tuple[int, int, int]] = []
+    slot_records: list[tuple[int, int, int]] = []
+    slot_ctx_ids: list[int] = []
+    clip_placements: dict[int, list[tuple[int, int, int, int]]] = defaultdict(list)
+    ac_groups: dict[int, list[int]] = defaultdict(list)
+
+    for aid, clip in clips_doc.items():
+        n = id_to_n[aid]
+        ac_n = id_to_n[clip["acoustic_id"]]
+        ac_groups[ac_n].append(n)
+
+    for tidx, topic in enumerate(doc["topics"]):
+        slots = topic["slots"]
+        if [s["number"] for s in slots] != list(range(1, len(slots) + 1)):
+            raise ValueError(f"Non-consecutive slots in topic {topic['id']}")
+        name_off = len(string_buf)
+        string_buf.extend(topic["id"].encode("utf-8"))
+        string_buf.append(0)
+        slot_begin = len(slot_records)
+        for sidx, slot in enumerate(slots):
+            role_id = role_to_id[slot["role"]]
+            s_ctx_begin = len(slot_ctx_ids)
+            s_ctxs = [ctx_to_id[ch] for ch in slot["contexts"]]
+            slot_ctx_ids.extend(s_ctxs)
+            slot_records.append((s_ctx_begin, len(s_ctxs), role_id))
+            for cid in s_ctxs:
+                for n in ctx_clips.get(cid, ()):
+                    clip_placements[n].append((tidx, sidx, role_id, 0))
+        topic_records.append((slot_begin, len(slots), name_off))
+
+    n_to_voice = [0xFFFF] * (max_track_n + 1)
+    n_to_ctx = [0xFFFF] * (max_track_n + 1)
+    n_to_ac = [0] * (max_track_n + 1)
+    for aid, clip in clips_doc.items():
+        n = id_to_n[aid]
+        n_to_voice[n] = voice_to_id[clip["voice"]]
+        n_to_ctx[n] = ctx_to_id[clip["context"]]
+        n_to_ac[n] = id_to_n[clip["acoustic_id"]]
+
+    # Flatten context -> clips
+    num_contexts = len(ctx_to_id)
+    ctx_spans: list[tuple[int, int]] = []
+    flat_ctx_clips: list[int] = []
+    for cid in range(num_contexts):
+        cbegin = len(flat_ctx_clips)
+        clist = sorted(ctx_clips.get(cid, ()))
+        flat_ctx_clips.extend(clist)
+        ctx_spans.append((cbegin, len(clist)))
+
+    # Flatten acoustic groups & placements per track_n
+    flat_ac_groups: list[int] = []
+    ac_span_by_ac_n: dict[int, tuple[int, int]] = {}
+    for ac_n in sorted(ac_groups.keys()):
+        gbegin = len(flat_ac_groups)
+        glist = sorted(ac_groups[ac_n])
+        flat_ac_groups.extend(glist)
+        ac_span_by_ac_n[ac_n] = (gbegin, len(glist))
+
+    flat_placements: list[tuple[int, int, int, int]] = []
+    clip_records: list[tuple[int, int, float, int, int, int, int, int, int]] = []
+    for n in range(max_track_n + 1):
+        ac_n = n_to_ac[n]
+        if ac_n == 0:
+            clip_records.append((0, 0, 0.0, 0, 0, 0xFFFF, 0xFFFF, 0, 0))
+            continue
+        pbegin = len(flat_placements)
+        pls = clip_placements.get(n, ())
+        vid = n_to_voice[n]
+        for tidx, sidx, role_id, _ in pls:
+            flat_placements.append((tidx, vid, sidx, role_id))
+        ag_begin, ag_count = ac_span_by_ac_n.get(ac_n, (0, 0))
+        clip_records.append((
+            ac_n,
+            clip_consensus[n],
+            float(n_to_dur.get(n, 0.0)),
+            pbegin,
+            ag_begin,
+            n_to_ctx[n],
+            vid,
+            len(pls),
+            ag_count,
+        ))
+
+    def _align8(x: int) -> int:
+        return (x + 7) & ~7
+
+    off_topics = 128
+    off_slots = _align8(off_topics + len(topic_records) * 8)
+    off_slot_ctxs = _align8(off_slots + len(slot_records) * 8)
+    off_contexts = _align8(off_slot_ctxs + len(slot_ctx_ids) * 4)
+    off_ctx_clips = _align8(off_contexts + len(ctx_spans) * 8)
+    off_clips = _align8(off_ctx_clips + len(flat_ctx_clips) * 4)
+    off_ac_group_clips = _align8(off_clips + len(clip_records) * 28)
+    off_placements = _align8(off_ac_group_clips + len(flat_ac_groups) * 4)
+    off_strings = _align8(off_placements + len(flat_placements) * 8)
+    total_bytes = _align8(off_strings + len(string_buf))
+
+    tmp_path = out_path.with_suffix(".bin.tmp")
+    buf = bytearray(total_bytes)
+    header = CONV_HEADER_STRUCT.pack(
+        CONV_MAGIC,
+        1,
+        len(topic_records),
+        len(slot_records),
+        len(slot_ctx_ids),
+        num_contexts,
+        len(flat_ctx_clips),
+        max_track_n,
+        len(flat_ac_groups),
+        len(flat_placements),
+        len(role_to_id),
+        len(voice_to_id),
+        len(string_buf),
+        off_topics,
+        off_slots,
+        off_slot_ctxs,
+        off_contexts,
+        off_ctx_clips,
+        off_clips,
+        off_ac_group_clips,
+        off_placements,
+        off_strings,
+        total_bytes,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    )
+    buf[0:128] = header
+
+    t_struct = struct.Struct("<IHH")
+    for i, rec in enumerate(topic_records):
+        t_struct.pack_into(buf, off_topics + i * 8, *rec)
+    s_struct = struct.Struct("<IHH")
+    for i, rec in enumerate(slot_records):
+        s_struct.pack_into(buf, off_slots + i * 8, *rec)
+    struct.pack_into(f"<{len(slot_ctx_ids)}I", buf, off_slot_ctxs, *slot_ctx_ids)
+    c_struct = struct.Struct("<II")
+    for i, rec in enumerate(ctx_spans):
+        c_struct.pack_into(buf, off_contexts + i * 8, *rec)
+    struct.pack_into(f"<{len(flat_ctx_clips)}I", buf, off_ctx_clips, *flat_ctx_clips)
+    cl_struct = struct.Struct("<IIfIIHHHH")
+    for i, rec in enumerate(clip_records):
+        cl_struct.pack_into(buf, off_clips + i * 28, *rec)
+    struct.pack_into(f"<{len(flat_ac_groups)}I", buf, off_ac_group_clips, *flat_ac_groups)
+    p_struct = struct.Struct("<HHBBH")
+    for i, (tidx, vid, sidx, role_id) in enumerate(flat_placements):
+        p_struct.pack_into(buf, off_placements + i * 8, tidx, vid, sidx, role_id, 0)
+    buf[off_strings : off_strings + len(string_buf)] = string_buf
+
+    tmp_path.write_bytes(buf)
+    tmp_path.replace(out_path)
+    return {
+        "topics": len(topic_records),
+        "clips": len(clips_doc),
+        "placements": len(flat_placements),
+        "consensus_classes": len(consensus_map),
+        "bytes": total_bytes,
+    }
 
 
 def convert_one(gamesub_dir: Path, kind: str, out_dir: Path, lang: str = "zh-Hans") -> dict:
@@ -137,9 +361,11 @@ def convert_one(gamesub_dir: Path, kind: str, out_dir: Path, lang: str = "zh-Han
         out_db.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", list(meta_items.items()))
 
         id_to_n = {}
+        n_to_dur = {}
         track_rows = []
         for n, aid, title, dur, info in tconn.execute("SELECT n, id, title, duration, info FROM tracks ORDER BY n"):
             id_to_n[aid] = n
+            n_to_dur[n] = float(dur)
             szh, sen, cat = extract_display_names(kind, title, info)
             track_rows.append((n, aid, title, dur, szh, sen, cat))
         out_db.executemany(
@@ -148,10 +374,12 @@ def convert_one(gamesub_dir: Path, kind: str, out_dir: Path, lang: str = "zh-Han
         )
 
         cue_rows = []
+        cues_by_n: dict[int, list[tuple[str, str]]] = defaultdict(list)
         for aid, a, b, src, zh, sp in sconn.execute("SELECT audio_id, a, b, src, zh, speaker FROM subtitle_cue ORDER BY audio_id, a"):
             n = id_to_n.get(aid)
             if n is not None:
                 cue_rows.append((n, a, b, src, zh, sp))
+                cues_by_n[n].append((src or "", zh or ""))
         cue_rows.sort(key=lambda r: (r[0], r[1]))
         out_db.executemany("INSERT INTO cue(n, a, b, src, zh, speaker) VALUES(?,?,?,?,?,?)", cue_rows)
         out_db.commit()
@@ -161,6 +389,14 @@ def convert_one(gamesub_dir: Path, kind: str, out_dir: Path, lang: str = "zh-Han
         tconn.close()
         sconn.close()
     tmp_sub.replace(sub_out)
+
+    conv_stats = None
+    conv_out = out_dir / "conversations.bin"
+    conv_json = src_dir / "conversations.json"
+    if kind == "npc" and conv_json.exists():
+        conv_stats = build_conversations_bin(conv_json, conv_out, meta_items, id_to_n, n_to_dur, cues_by_n)
+    elif conv_out.exists():
+        conv_out.unlink()
 
     manifest = {
         "id": kind,
@@ -173,8 +409,11 @@ def convert_one(gamesub_dir: Path, kind: str, out_dir: Path, lang: str = "zh-Han
         "max_postings": max_postings,
         "fp_index_bytes": fp_path.stat().st_size,
         "subtitles_bytes": sub_out.stat().st_size,
+        "conversations_bytes": conv_out.stat().st_size if conv_stats else 0,
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
     }
+    if conv_stats:
+        manifest["conversations"] = conv_stats
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 

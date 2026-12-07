@@ -26,7 +26,7 @@ bool BroadcastTracker::has_expected(double now, uint32_t& out_lib, uint32_t& out
     return false;
 }
 
-void BroadcastTracker::lock(const MatchResult& m, double pos, double now, double track_duration) {
+void BroadcastTracker::maintain_lock(const MatchResult& m, double pos, double now, double track_duration) {
     line_.state = TrackerState::LOCKED;
     line_.lib_index = m.lib_index;
     line_.track_n = m.track_n;
@@ -42,6 +42,10 @@ void BroadcastTracker::lock(const MatchResult& m, double pos, double now, double
     line_.source_end = (track_duration > 0.0) ? (now + track_duration - pos) : 1e18;
     anchor_ = line_;
     has_anchor_ = true;
+}
+
+void BroadcastTracker::lock(const MatchResult& m, double pos, double now, double track_duration) {
+    maintain_lock(m, pos, now, track_duration);
     has_candidate_ = false;
     hits_ = 0;
 }
@@ -90,24 +94,33 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
     const bool consistent = has_candidate_ && m.valid &&
         m.lib_index == candidate_.lib_index && m.track_n == candidate_.track_n &&
         (now - candidate_.capture_timestamp) > 0.0 &&
-        (now - candidate_.capture_timestamp) <= 1.6 * cfg_.interval &&
-        std::abs(m.offset_seconds - candidate_.offset_seconds - (now - candidate_.capture_timestamp)) < cfg_.jump * 0.5;
+        (now - candidate_.capture_timestamp) <= 2.8 * cfg_.interval &&
+        std::abs(m.offset_seconds - candidate_.offset_seconds - (now - candidate_.capture_timestamp)) < cfg_.jump * 0.65;
 
     bool relocating = false;
     if (expected) {
         relocating = m.valid && (m.lib_index != exp_lib || m.track_n != exp_track || std::abs(projected - m.offset_seconds) >= cfg_.jump);
-        const bool can_switch = consistent || (m.valid && m.matched_hashes >= 12 && m.runner_up * 2 <= m.matched_hashes);
+        const bool can_switch = consistent ||
+            (m.valid && m.matched_hashes >= 14 && m.runner_up * 2 <= m.matched_hashes) ||
+            (m.valid && m.via_context);
         if (!relocating || !can_switch) {
             const MatchResult& follow = (relocating || !m.valid) ? ev.continuation : m;
+            if (relocating) {
+                // Accumulate station-switch candidate WITHOUT letting continuation lock() wipe it!
+                hits_ = consistent ? (hits_ + 1) : 1;
+                candidate_ = m;
+                has_candidate_ = true;
+            } else if (m.valid && m.lib_index == exp_lib && m.track_n == exp_track) {
+                has_candidate_ = false;
+                hits_ = 0;
+            }
             if (follow.valid) {
                 const double error = follow.offset_seconds - projected;
                 const double pos = projected + std::min(cfg_.slew, std::max(-cfg_.slew, error * 0.45));
-                lock(follow, pos, now, track_duration);
+                maintain_lock(follow, pos, now, track_duration);
                 return line_;
             }
             if (relocating) {
-                has_candidate_ = false;
-                hits_ = 0;
                 line_ = {};
                 line_.state = TrackerState::SWITCHING;
                 return line_;
@@ -128,7 +141,10 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
         hits_ = consistent ? (hits_ + 1) : 1;
         candidate_ = m;
         has_candidate_ = true;
-        const bool instant_strong = (m.matched_hashes >= 12 && m.runner_up * 2 <= m.matched_hashes);
+        const bool instant_strong =
+            (m.matched_hashes >= 14 && m.runner_up * 2 <= m.matched_hashes) ||
+            (m.rarity_score >= 16.0 && m.runner_up * 2 <= m.matched_hashes) ||
+            m.via_context;
         if (hits_ >= cfg_.confirm || instant_strong) {
             ++revision_;
             lock(m, m.offset_seconds, now, track_duration);

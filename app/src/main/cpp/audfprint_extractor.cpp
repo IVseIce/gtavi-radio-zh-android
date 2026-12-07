@@ -1,4 +1,5 @@
 #include "audfprint_extractor.hpp"
+#include "spectral_denoiser.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -97,7 +98,9 @@ void AudfprintExtractor::spread_peaks_vec(
     }
 }
 
-bool AudfprintExtractor::compute_log_sgram(const float* pcm, size_t count, size_t& out_cols) {
+bool AudfprintExtractor::compute_log_sgram(
+    const float* pcm, size_t count, size_t& out_cols,
+    bool denoise_mcra, SpectralDenoiser* denoiser, bool update_denoiser) {
     out_cols = 0;
     if (count < static_cast<size_t>(kNfft)) return false;
 
@@ -146,6 +149,14 @@ bool AudfprintExtractor::compute_log_sgram(const float* pcm, size_t count, size_
         }
     }
 
+    if (denoise_mcra && cols >= 8) {
+        if (denoiser) {
+            denoiser->suppress_stationary_noise(sgram_.data(), cols, update_denoiser);
+        } else {
+            SpectralDenoiser::suppress_window_noise(sgram_.data(), cols);
+        }
+    }
+
     // 2. Log-magnitude & global mean subtraction
     if (sgram_max > 0.0) {
         const double floor_val = sgram_max / 1e6;
@@ -164,7 +175,7 @@ bool AudfprintExtractor::compute_log_sgram(const float* pcm, size_t count, size_
     return true;
 }
 
-void AudfprintExtractor::prune_band(int bin_start, int bin_end, size_t cols) {
+void AudfprintExtractor::prune_band(int bin_start, int bin_end, size_t cols, int max_pks_per_frame) {
     // Forward decaying threshold prune on [bin_start, bin_end)
     std::array<double, kBins> init_max{};
     const size_t init_cols = std::min<size_t>(10, cols);
@@ -190,7 +201,7 @@ void AudfprintExtractor::prune_band(int bin_start, int bin_end, size_t cols) {
                 col_cands_.emplace_back(v, f);
             }
         }
-        const size_t used = std::min(col_cands_.size(), static_cast<size_t>(kMaxPksPerFrame));
+        const size_t used = std::min(col_cands_.size(), static_cast<size_t>(std::max(1, max_pks_per_frame)));
         std::partial_sort(col_cands_.begin(), col_cands_.begin() + used, col_cands_.end(), std::greater<>{});
         for (size_t k = 0; k < used; ++k) {
             const auto [v, f] = col_cands_[k];
@@ -274,88 +285,108 @@ void AudfprintExtractor::collect_hashes(size_t cols, std::vector<HashTime>& out_
 }
 
 void AudfprintExtractor::extract(const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
-    out_hashes.clear();
-    size_t cols = 0;
-    if (!compute_log_sgram(pcm, count, cols)) return;
-
-    // 3. High-pass filter per bin across time: lfilter([1, -1], [1, -0.98], s_row)
-    for (int f = 0; f < kBins; ++f) {
-        double* row = &sgram_[static_cast<size_t>(f) * cols];
-        double prev_x = 0.0;
-        double prev_y = 0.0;
-        for (size_t c = 0; c < cols; ++c) {
-            const double x = row[c];
-            const double y = x - prev_x + kHpfPole * prev_y;
-            row[c] = y;
-            prev_x = x;
-            prev_y = y;
-        }
-    }
-
-    peaks_.assign(static_cast<size_t>(kBins) * cols, 0);
-    prune_band(0, kBins, cols);
-    collect_hashes(cols, out_hashes);
+    ExtractOptions opts;
+    opts.density = kDensity;
+    extract_with_options(pcm, count, opts, out_hashes);
 }
 
 void AudfprintExtractor::extract_combined(const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
+    ExtractOptions opts;
+    opts.density = 120.0;
+    opts.temporal_whitening = true;
+    extract_with_options(pcm, count, opts, out_hashes);
+}
+
+void AudfprintExtractor::extract_stratified_eq(
+    const float* pcm, size_t count, std::vector<HashTime>& out_hashes,
+    bool denoise_mcra, SpectralDenoiser* denoiser) {
+    ExtractOptions opts;
+    opts.density = 110.0;
+    opts.max_pks_per_frame = 6;
+    opts.stratified_eq = true;
+    opts.denoise_mcra = denoise_mcra;
+    opts.denoiser = denoiser;
+    extract_with_options(pcm, count, opts, out_hashes);
+}
+
+void AudfprintExtractor::extract_dense_continuation(
+    const float* pcm, size_t count, std::vector<HashTime>& out_hashes) {
+    ExtractOptions opts;
+    opts.density = 180.0;
+    opts.max_pks_per_frame = 10;
+    extract_with_options(pcm, count, opts, out_hashes);
+}
+
+void AudfprintExtractor::extract_with_options(
+    const float* pcm, size_t count, const ExtractOptions& opts, std::vector<HashTime>& out_hashes) {
     out_hashes.clear();
+    const double saved_a_dec = a_dec_;
+    set_density(opts.density);
+
     size_t cols = 0;
-    if (!compute_log_sgram(pcm, count, cols)) return;
+    if (!compute_log_sgram(pcm, count, cols, opts.denoise_mcra, opts.denoiser, opts.update_denoiser_state)) {
+        a_dec_ = saved_a_dec;
+        return;
+    }
 
     constexpr int kRfftBins = kNfft / 2 + 1; // 257
 
-    // 1. Temporal whitening: s -= 0.65 * median_filter(s, size=(1, 21), mode='nearest')
-    row_scratch_.resize(cols);
-    std::array<double, 21> win21{};
-    for (int f = 0; f < kRfftBins; ++f) {
-        double* row = &sgram_[static_cast<size_t>(f) * cols];
-        std::copy(row, row + cols, row_scratch_.begin());
+    if (opts.temporal_whitening) {
+        // 1. Temporal whitening: s -= 0.65 * median_filter(s, size=(1, 21), mode='nearest')
+        row_scratch_.resize(cols);
+        std::array<double, 21> win21{};
+        for (int f = 0; f < kRfftBins; ++f) {
+            double* row = &sgram_[static_cast<size_t>(f) * cols];
+            std::copy(row, row + cols, row_scratch_.begin());
+            for (size_t c = 0; c < cols; ++c) {
+                const ptrdiff_t ci = static_cast<ptrdiff_t>(c);
+                for (int k = -10; k <= 10; ++k) {
+                    const ptrdiff_t idx = std::clamp<ptrdiff_t>(ci + k, 0, static_cast<ptrdiff_t>(cols) - 1);
+                    win21[static_cast<size_t>(k + 10)] = row_scratch_[static_cast<size_t>(idx)];
+                }
+                std::nth_element(win21.begin(), win21.begin() + 10, win21.end());
+                row[c] -= 0.65 * win21[10];
+            }
+        }
+
+        // 2. Spectral whitening: s -= 0.35 * gaussian_filter1d(s, sigma=5, axis=0)
+        constexpr int kRad = 20;
+        std::array<double, 2 * kRad + 1> gk{};
+        double gsum = 0.0;
+        for (int i = -kRad; i <= kRad; ++i) {
+            const double v = std::exp(-0.5 * (static_cast<double>(i) / 5.0) * (static_cast<double>(i) / 5.0));
+            gk[static_cast<size_t>(i + kRad)] = v;
+            gsum += v;
+        }
+        for (double& v : gk) v /= gsum;
+
+        col_scratch_.resize(kRfftBins);
         for (size_t c = 0; c < cols; ++c) {
-            const ptrdiff_t ci = static_cast<ptrdiff_t>(c);
-            for (int k = -10; k <= 10; ++k) {
-                const ptrdiff_t idx = std::clamp<ptrdiff_t>(ci + k, 0, static_cast<ptrdiff_t>(cols) - 1);
-                win21[static_cast<size_t>(k + 10)] = row_scratch_[static_cast<size_t>(idx)];
+            for (int f = 0; f < kRfftBins; ++f) {
+                col_scratch_[static_cast<size_t>(f)] = sgram_[static_cast<size_t>(f) * cols + c];
             }
-            std::nth_element(win21.begin(), win21.begin() + 10, win21.end());
-            row[c] -= 0.65 * win21[10];
-        }
-    }
-
-    // 2. Spectral whitening: s -= 0.35 * gaussian_filter1d(s, sigma=5, axis=0)
-    // Precompute normalized 1D Gaussian kernel (sigma=5, radius=20)
-    constexpr int kRad = 20;
-    std::array<double, 2 * kRad + 1> gk{};
-    double gsum = 0.0;
-    for (int i = -kRad; i <= kRad; ++i) {
-        const double v = std::exp(-0.5 * (static_cast<double>(i) / 5.0) * (static_cast<double>(i) / 5.0));
-        gk[static_cast<size_t>(i + kRad)] = v;
-        gsum += v;
-    }
-    for (double& v : gk) v /= gsum;
-
-    col_scratch_.resize(kRfftBins);
-    for (size_t c = 0; c < cols; ++c) {
-        for (int f = 0; f < kRfftBins; ++f) {
-            col_scratch_[static_cast<size_t>(f)] = sgram_[static_cast<size_t>(f) * cols + c];
-        }
-        for (int f = 0; f < kRfftBins; ++f) {
-            double acc = 0.0;
-            for (int k = -kRad; k <= kRad; ++k) {
-                int idx = f + k;
-                if (idx < 0) idx = -idx - 1;
-                if (idx >= kRfftBins) idx = 2 * kRfftBins - 1 - idx;
-                idx = std::clamp(idx, 0, kRfftBins - 1);
-                acc += col_scratch_[static_cast<size_t>(idx)] * gk[static_cast<size_t>(k + kRad)];
+            for (int f = 0; f < kRfftBins; ++f) {
+                double acc = 0.0;
+                for (int k = -kRad; k <= kRad; ++k) {
+                    int idx = f + k;
+                    if (idx < 0) idx = -idx - 1;
+                    if (idx >= kRfftBins) idx = 2 * kRfftBins - 1 - idx;
+                    idx = std::clamp(idx, 0, kRfftBins - 1);
+                    acc += col_scratch_[static_cast<size_t>(idx)] * gk[static_cast<size_t>(k + kRad)];
+                }
+                sgram_[static_cast<size_t>(f) * cols + c] -= 0.35 * acc;
             }
-            sgram_[static_cast<size_t>(f) * cols + c] -= 0.35 * acc;
         }
     }
 
-    // 3. HPF pole 0.98 + voice band prior (180..3800 Hz)
+    // 3. Causal HPF pole 0.98 (+ optional voice band prior if temporal_whitening)
     for (int f = 0; f < kBins; ++f) {
-        const double hz = static_cast<double>(f) * static_cast<double>(kSampleRate) / static_cast<double>(kNfft);
-        const double prior = std::clamp(std::min((hz - 180.0) / 220.0, (3800.0 - hz) / 500.0), 0.0, 1.0);
-        const double bias = 0.65 * prior;
+        double bias = 0.0;
+        if (opts.temporal_whitening) {
+            const double hz = static_cast<double>(f) * static_cast<double>(kSampleRate) / static_cast<double>(kNfft);
+            const double prior = std::clamp(std::min((hz - 180.0) / 220.0, (3800.0 - hz) / 500.0), 0.0, 1.0);
+            bias = 0.65 * prior;
+        }
         double* row = &sgram_[static_cast<size_t>(f) * cols];
         double prev_x = 0.0;
         double prev_y = 0.0;
@@ -368,18 +399,49 @@ void AudfprintExtractor::extract_combined(const float* pcm, size_t count, std::v
         }
     }
 
-    // 4. Stratified pruning across 4 voice sub-bands: (250-750, 750-1500, 1500-2250, 2250-3500 Hz)
     peaks_.assign(static_cast<size_t>(kBins) * cols, 0);
-    constexpr std::array<std::pair<int, int>, 4> kBands = {{
-        {12, 35},
-        {35, 70},
-        {70, 104},
-        {104, 163}
-    }};
-    for (const auto& [b0, b1] : kBands) {
-        prune_band(b0, b1, cols);
+    if (opts.stratified_eq) {
+        // 4 equalized EQ sub-bands: (150-650, 650-1400, 1400-2500, 2500-4500 Hz)
+        constexpr std::array<std::pair<int, int>, 4> kEqBands = {{
+            {7, 30}, {30, 65}, {65, 116}, {116, 209}
+        }};
+        for (const auto& [b0, b1] : kEqBands) {
+            double sum = 0.0, sum_sq = 0.0;
+            size_t cnt = 0;
+            for (int f = b0; f < b1; ++f) {
+                const double* row = &sgram_[static_cast<size_t>(f) * cols];
+                for (size_t c = 0; c < cols; ++c) {
+                    sum += row[c];
+                    sum_sq += row[c] * row[c];
+                    ++cnt;
+                }
+            }
+            if (cnt > 0) {
+                const double mean = sum / static_cast<double>(cnt);
+                const double var = std::max(0.0, (sum_sq / static_cast<double>(cnt)) - mean * mean);
+                const double inv_std = 1.0 / std::max(0.15, std::sqrt(var));
+                for (int f = b0; f < b1; ++f) {
+                    double* row = &sgram_[static_cast<size_t>(f) * cols];
+                    for (size_t c = 0; c < cols; ++c) {
+                        row[c] = (row[c] - mean) * inv_std;
+                    }
+                }
+            }
+            prune_band(b0, b1, cols, opts.max_pks_per_frame);
+        }
+    } else if (opts.temporal_whitening) {
+        constexpr std::array<std::pair<int, int>, 4> kBands = {{
+            {12, 35}, {35, 70}, {70, 104}, {104, 163}
+        }};
+        for (const auto& [b0, b1] : kBands) {
+            prune_band(b0, b1, cols, opts.max_pks_per_frame);
+        }
+    } else {
+        prune_band(0, kBins, cols, opts.max_pks_per_frame);
     }
+
     collect_hashes(cols, out_hashes);
+    a_dec_ = saved_a_dec;
 }
 
 } // namespace gamesub

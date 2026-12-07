@@ -12,6 +12,13 @@ class NativeEngine {
     external fun nativeCloseIndex(indexHandle: Long)
 
     external fun nativeCreateSession(indexHandles: LongArray, inputSampleRate: Int): Long
+    external fun nativeCreateSessionEx(
+        indexHandles: LongArray,
+        libRoles: IntArray,
+        inputSampleRate: Int,
+        channels: Int
+    ): Long
+
     external fun nativeDestroySession(sessionHandle: Long)
     external fun nativeConfigure(
         sessionHandle: Long,
@@ -20,6 +27,11 @@ class NativeEngine {
         margin: Double,
         micGain: Double
     )
+    external fun nativeConfigureAdvanced(
+        sessionHandle: Long,
+        sensitivityMode: Int,
+        micPolicy: Int
+    )
     external fun nativeAttachPolicePack(
         sessionHandle: Long,
         fpIndexPath: String,
@@ -27,8 +39,12 @@ class NativeEngine {
         durations: DoubleArray,
         policeLibIndex: Int
     ): Boolean
+    external fun nativeAttachNpcConversations(sessionHandle: Long, convBinPath: String): Boolean
     external fun nativeSetPoliceEnabled(sessionHandle: Long, enabled: Boolean)
     external fun nativeReset(sessionHandle: Long)
     external fun nativePushPcm16(sessionHandle: Long, pcm: ShortArray, count: Int)
+    external fun nativePushInterleavedPcm16(sessionHandle: Long, pcm: ShortArray, frames: Int)
+    external fun nativePushInterleavedFloat(sessionHandle: Long, pcm: FloatArray, frames: Int)
     external fun nativeStep(sessionHandle: Long, nowSec: Double, outResult: DoubleArray)
+    external fun nativeDrainDebugReport(sessionHandle: Long): String
 }

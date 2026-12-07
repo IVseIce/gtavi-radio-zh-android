@@ -1,7 +1,11 @@
 package com.gtaviradio.subtitles.data
 
 import android.database.sqlite.SQLiteDatabase
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 data class TrackInfo(
     val n: Int,
@@ -39,6 +43,10 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
     private var cachedCues: List<SubtitleCue> = emptyList()
 
     fun loadAllTrackDurations(): DoubleArray {
+        val dbLen = dbFileSize()
+        val cacheFile = File(dbPath.parentFile, "durations.cache.bin")
+        readDurationCache(cacheFile, dbLen)?.let { return it }
+
         var maxN = 0
         db.rawQuery("SELECT COALESCE(MAX(n), 0) FROM tracks", null).use { c ->
             if (c.moveToFirst()) maxN = c.getInt(0)
@@ -52,7 +60,51 @@ class SubtitleRepository(dbFile: File) : AutoCloseable {
                 }
             }
         }
+        if (maxN > 5000) {
+            writeDurationCache(cacheFile, dbLen, durations)
+        }
         return durations
+    }
+
+    private val dbPath: File = dbFile
+
+    private fun dbFileSize(): Long = dbPath.length()
+
+    private fun readDurationCache(cacheFile: File, expectedDbLen: Long): DoubleArray? {
+        if (!cacheFile.exists() || cacheFile.length() < 24L) return null
+        return runCatching {
+            cacheFile.inputStream().buffered().use { ins ->
+                val dis = DataInputStream(ins)
+                val magic = dis.readInt()
+                val dbLen = dis.readLong()
+                val count = dis.readInt()
+                if (magic != 0x47534455 || dbLen != expectedDbLen || count <= 0 || count > 2_000_000) {
+                    return null
+                }
+                val bytes = ByteArray(count * 8)
+                dis.readFully(bytes)
+                val out = DoubleArray(count)
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asDoubleBuffer().get(out)
+                out
+            }
+        }.getOrNull()
+    }
+
+    private fun writeDurationCache(cacheFile: File, dbLen: Long, durations: DoubleArray) {
+        runCatching {
+            val tmp = File(cacheFile.parentFile, cacheFile.name + ".tmp")
+            tmp.outputStream().buffered().use { out ->
+                val dos = DataOutputStream(out)
+                dos.writeInt(0x47534455)
+                dos.writeLong(dbLen)
+                dos.writeInt(durations.size)
+                val bb = ByteBuffer.allocate(durations.size * 8).order(ByteOrder.LITTLE_ENDIAN)
+                bb.asDoubleBuffer().put(durations)
+                out.write(bb.array())
+            }
+            if (cacheFile.exists()) cacheFile.delete()
+            tmp.renameTo(cacheFile)
+        }
     }
 
     @Synchronized

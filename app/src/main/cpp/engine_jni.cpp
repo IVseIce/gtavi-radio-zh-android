@@ -59,13 +59,44 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCreateSession(
             env->GetLongArrayRegion(jindex_handles, 0, len, handles.data());
             indices.reserve(static_cast<size_t>(len));
             for (jlong h : handles) {
-                if (h) {
-                    indices.push_back(*reinterpret_cast<IndexHandle*>(h));
-                }
+                if (h) indices.push_back(*reinterpret_cast<IndexHandle*>(h));
             }
         }
     }
     auto* sess = new gamesub::RecognitionSession(std::move(indices), static_cast<int>(input_sample_rate));
+    return reinterpret_cast<jlong>(sess);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeCreateSessionEx(
+    JNIEnv* env, jobject /*thiz*/, jlongArray jindex_handles, jintArray jlib_roles,
+    jint input_sample_rate, jint channels) {
+    std::vector<std::shared_ptr<gamesub::FpIndex>> indices;
+    std::vector<int> roles;
+    if (jindex_handles) {
+        const jsize len = env->GetArrayLength(jindex_handles);
+        if (len > 0) {
+            std::vector<jlong> handles(static_cast<size_t>(len));
+            env->GetLongArrayRegion(jindex_handles, 0, len, handles.data());
+            std::vector<jint> rbuf(static_cast<size_t>(len), 0);
+            if (jlib_roles && env->GetArrayLength(jlib_roles) == len) {
+                env->GetIntArrayRegion(jlib_roles, 0, len, rbuf.data());
+            }
+            indices.reserve(static_cast<size_t>(len));
+            roles.reserve(static_cast<size_t>(len));
+            for (jsize i = 0; i < len; ++i) {
+                if (handles[static_cast<size_t>(i)]) {
+                    indices.push_back(*reinterpret_cast<IndexHandle*>(handles[static_cast<size_t>(i)]));
+                    roles.push_back(static_cast<int>(rbuf[static_cast<size_t>(i)]));
+                }
+            }
+        }
+    }
+    auto* sess = new gamesub::RecognitionSession(
+        std::move(indices),
+        static_cast<int>(input_sample_rate),
+        static_cast<int>(channels),
+        std::move(roles));
     return reinterpret_cast<jlong>(sess);
 }
 
@@ -80,8 +111,17 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeConfigure(
     JNIEnv* /*env*/, jobject /*thiz*/, jlong session_handle,
     jdouble silence_db, jint min_votes, jdouble margin, jdouble mic_gain) {
     if (!session_handle) return;
-    auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
-    sess->configure(silence_db, min_votes, margin, mic_gain);
+    reinterpret_cast<gamesub::RecognitionSession*>(session_handle)
+        ->configure(silence_db, min_votes, margin, mic_gain);
+}
+
+JNIEXPORT void JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeConfigureAdvanced(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong session_handle,
+    jint sensitivity_mode, jint mic_policy) {
+    if (!session_handle) return;
+    reinterpret_cast<gamesub::RecognitionSession*>(session_handle)
+        ->configure_advanced(static_cast<int>(sensitivity_mode), static_cast<int>(mic_policy));
 }
 
 JNIEXPORT jboolean JNICALL
@@ -106,6 +146,21 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeAttachPolicePack(
     if (pack_dir) env->ReleaseStringUTFChars(jpack_dir, pack_dir);
     if (!ok) {
         LOGE("nativeAttachPolicePack failed: %s", err.c_str());
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeAttachNpcConversations(
+    JNIEnv* env, jobject /*thiz*/, jlong session_handle, jstring jconv_path) {
+    if (!session_handle || !jconv_path) return JNI_FALSE;
+    auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
+    const char* conv_path = env->GetStringUTFChars(jconv_path, nullptr);
+    std::string err;
+    const bool ok = sess->attach_npc_conversations(conv_path ? conv_path : "", err);
+    if (conv_path) env->ReleaseStringUTFChars(jconv_path, conv_path);
+    if (!ok) {
+        LOGE("nativeAttachNpcConversations failed: %s", err.c_str());
     }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -137,23 +192,72 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativePushPcm16(
 }
 
 JNIEXPORT void JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativePushInterleavedPcm16(
+    JNIEnv* env, jobject /*thiz*/, jlong session_handle, jshortArray jpcm, jint frames) {
+    if (!session_handle || !jpcm || frames <= 0) return;
+    auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
+    jshort* ptr = static_cast<jshort*>(env->GetPrimitiveArrayCritical(jpcm, nullptr));
+    if (ptr) {
+        sess->push_interleaved_pcm16(reinterpret_cast<const int16_t*>(ptr), static_cast<size_t>(frames));
+        env->ReleasePrimitiveArrayCritical(jpcm, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativePushInterleavedFloat(
+    JNIEnv* env, jobject /*thiz*/, jlong session_handle, jfloatArray jpcm, jint frames) {
+    if (!session_handle || !jpcm || frames <= 0) return;
+    auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
+    jfloat* ptr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(jpcm, nullptr));
+    if (ptr) {
+        sess->push_interleaved_float(reinterpret_cast<const float*>(ptr), static_cast<size_t>(frames));
+        env->ReleasePrimitiveArrayCritical(jpcm, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeStep(
     JNIEnv* env, jobject /*thiz*/, jlong session_handle, jdouble now_sec, jdoubleArray jout) {
     if (!session_handle || !jout) return;
     auto* sess = reinterpret_cast<gamesub::RecognitionSession*>(session_handle);
     const auto snap = sess->step(now_sec);
-    double out[9] = {
-        static_cast<double>(snap.state),
-        static_cast<double>(snap.track_n),
-        snap.pos_sec,
-        snap.confidence,
-        static_cast<double>(snap.votes),
-        snap.level_db,
-        snap.match_ms,
-        static_cast<double>(snap.revision),
-        static_cast<double>(snap.lib_index)
+    const jsize cap = env->GetArrayLength(jout);
+    double out[24] = {
+        static_cast<double>(snap.state),               // 0
+        static_cast<double>(snap.track_n),             // 1
+        snap.pos_sec,                                  // 2
+        snap.confidence,                               // 3
+        static_cast<double>(snap.votes),               // 4
+        snap.level_db,                                 // 5
+        snap.match_ms,                                 // 6
+        static_cast<double>(snap.revision),            // 7
+        static_cast<double>(snap.lib_index),           // 8
+        static_cast<double>(snap.active_domain),       // 9
+        static_cast<double>(snap.match_stage),         // 10
+        static_cast<double>(snap.hit_view_id),         // 11
+        static_cast<double>(snap.effective_channels),  // 12
+        static_cast<double>(snap.physical_channels),   // 13
+        snap.fake_stereo ? 1.0 : 0.0,                  // 14
+        snap.tau_samples,                              // 15
+        snap.tau_ms,                                   // 16
+        snap.coherence,                                // 17
+        snap.voice_snr_db,                             // 18
+        snap.step_ema_ms,                              // 19
+        static_cast<double>(snap.throttle_level),      // 20
+        static_cast<double>(snap.worker_threads),      // 21
+        snap.ctx_active ? 1.0 : 0.0,                   // 22
+        static_cast<double>(snap.ctx_slot)             // 23
     };
-    env->SetDoubleArrayRegion(jout, 0, 9, out);
+    const jsize n = std::min<jsize>(cap, 24);
+    env->SetDoubleArrayRegion(jout, 0, n, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeDrainDebugReport(
+    JNIEnv* env, jobject /*thiz*/, jlong session_handle) {
+    if (!session_handle) return env->NewStringUTF("");
+    const std::string report = reinterpret_cast<gamesub::RecognitionSession*>(session_handle)->drain_debug_report();
+    return env->NewStringUTF(report.c_str());
 }
 
 } // extern "C"

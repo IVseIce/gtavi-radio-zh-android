@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,7 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gtaviradio.subtitles.data.ImportProgress
 import com.gtaviradio.subtitles.data.LanguageMode
+import com.gtaviradio.subtitles.data.MicPolicyOption
 import com.gtaviradio.subtitles.data.ResourcePackInfo
+import com.gtaviradio.subtitles.data.SensitivityLevel
 import com.gtaviradio.subtitles.data.SubtitleSettings
 import kotlin.math.roundToInt
 
@@ -56,14 +60,16 @@ sealed interface PoliceImportState {
     data class Error(val message: String) : PoliceImportState
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     settings: SubtitleSettings,
     packs: List<ResourcePackInfo>,
     policeImportState: PoliceImportState,
+    hardwareBadge: String = "",
     onImportPoliceZip: () -> Unit,
     onRemovePolicePack: () -> Unit,
+    onOpenDebugPanel: () -> Unit,
     onUpdate: ((SubtitleSettings) -> SubtitleSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -166,6 +172,36 @@ fun SettingsSheet(
                 range = -2000f..2000f,
                 onChange = { v -> onUpdate { it.copy(syncOffsetMs = (v / 50f).roundToInt() * 50) } }
             )
+
+            // Sensitivity & Multi-mic Policy
+            SectionLabel("识别引擎灵敏度（抗外放抢救）")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SensitivityLevel.entries.forEach { lvl ->
+                    val lbl = if (lvl == SensitivityLevel.EXTREME) "${lvl.label}(推荐)" else lvl.label
+                    FilterChip(
+                        selected = settings.sensitivityLevel == lvl,
+                        onClick = { onUpdate { it.copy(sensitivityLevel = lvl) } },
+                        label = { Text(lbl, fontSize = 12.sp) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            val micLabel = if (hardwareBadge.isNotBlank()) "多麦克风阵列策略（当前: $hardwareBadge）" else "多麦克风阵列策略"
+            SectionLabel(micLabel)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MicPolicyOption.entries.forEach { pol ->
+                    FilterChip(
+                        selected = settings.micPolicy == pol,
+                        onClick = { onUpdate { it.copy(micPolicy = pol) } },
+                        label = { Text(pol.label, fontSize = 12.sp) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
 
             // Silence threshold & mic gain
             SliderRow(
@@ -296,6 +332,14 @@ fun SettingsSheet(
                         }
                     }
                 }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            OutlinedButton(
+                onClick = onOpenDebugPanel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("打开开发者调试面板（状态 · 麦克风 · 参数 · 日志）", color = Color(0xFF38BDF8))
             }
 
             Spacer(Modifier.height(24.dp))

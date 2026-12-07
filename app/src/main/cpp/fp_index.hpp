@@ -37,6 +37,9 @@ struct MatchResult {
     uint32_t matched_hashes = 0;
     uint32_t runner_up = 0;
     double evidence_age = 0.0;
+    double rarity_score = 0.0;
+    bool via_context = false;
+    uint8_t match_stage = 0;
 };
 
 struct EvidenceResult {
@@ -59,10 +62,16 @@ struct MatchConfig {
     int min_votes = 9;
     double margin = 1.55;
     uint32_t max_postings = 240;
+    uint32_t soft_max_postings = 0;
     double fresh = 0.6;
     int track_votes = 2;
     double track_error = 0.24;
     double jump = 0.65;
+    int num_phases = 2;
+    bool tfidf_scoring = true;
+    bool same_track_chorus_relief = true;
+    bool allow_low_vote_rescue = false;
+    double low_vote_rarity_min = 7.8;
 };
 
 /**
@@ -104,6 +113,24 @@ public:
         return {postings_ + a, cnt};
     }
 
+    /** Full bucket access ignoring max_postings cap (needed for sorted O(log K) hot-bucket lookup). */
+    Bucket raw_bucket(uint32_t hash) const noexcept {
+        if (!mapped_data_ || hash >= num_hashes_) return {};
+        const uint32_t a = offsets_[hash];
+        const uint32_t b = offsets_[hash + 1];
+        const uint32_t cnt = b - a;
+        if (cnt == 0) return {};
+        return {postings_ + a, cnt};
+    }
+
+    uint32_t raw_bucket_count(uint32_t hash) const noexcept {
+        if (!mapped_data_ || hash >= num_hashes_) return 0;
+        return offsets_[hash + 1] - offsets_[hash];
+    }
+
+    /** O(log K) binary search for `target_track` within a (possibly hot) sorted bucket. */
+    void lookup_track_in_bucket(uint32_t hash, uint32_t target_track, std::vector<int32_t>& out_rt) const;
+
 private:
     void* mapped_data_ = nullptr;
     size_t mapped_size_ = 0;
@@ -138,6 +165,49 @@ public:
         const MatchConfig& cfg,
         bool use_combined = false);
 
+    bool extract_query_phases(
+        AudfprintExtractor& extractor,
+        const float* pcm,
+        size_t count,
+        const ExtractOptions& opts,
+        int num_phases);
+
+    EvidenceResult match_extracted(
+        const std::vector<std::shared_ptr<FpIndex>>& indices,
+        size_t sample_count,
+        double end_time,
+        uint32_t expected_lib,
+        uint32_t expected_track,
+        double expected_pos,
+        const MatchConfig& cfg);
+
+    /** Fast scoped continuation-only match using dense hashes + hot-bucket binary search. */
+    MatchResult verify_expected_continuation(
+        uint32_t lib_index,
+        const FpIndex& index,
+        size_t sample_count,
+        double end_time,
+        uint32_t expected_track,
+        double expected_pos,
+        const MatchConfig& cfg);
+
+    /** Exposed extracted unique query hashes (sorted by hash, time). */
+    const std::vector<HashTime>& extracted_query() const noexcept { return q_unique_; }
+
+    /**
+     * Scoped vote collection across hot + normal buckets for sorted `target_tracks` (1-based).
+     * Used by NPC ConversationEngine (`>= 4` votes across 1..256 candidate clips).
+     */
+    struct ScopedHit {
+        uint64_t key; // (track_n << 32) | uint32_t(offset_d + bias)
+        uint32_t hash;
+        int32_t qt;
+    };
+    void collect_scoped_votes(
+        const FpIndex& index,
+        const std::vector<uint32_t>& target_tracks_sorted,
+        std::vector<ScopedHit>& out_votes) const;
+
     /**
      * Stage-1 candidate nomination for PoliceMatcher using TargetExtractor('combined')
      * + raw dual-lane hashing and rarity-weighted vote scoring.
@@ -150,7 +220,8 @@ public:
         uint32_t min_votes,
         double fresh_sec,
         size_t max_candidates,
-        std::vector<Nomination>& out_candidates);
+        std::vector<Nomination>& out_candidates,
+        int num_phases = 2);
 
 private:
     EvidenceResult match_single_index(
@@ -174,11 +245,13 @@ private:
         int32_t offset_d;
         double age;
         double pos;
+        double rarity_score;
     };
 
     std::vector<HashTime> q_hashes_;
     std::vector<HashTime> q_unique_; // sorted by (hash, time), deduplicated
     std::vector<VoteEntry> votes_;
+    std::vector<int32_t> tmp_rt_;
     std::vector<std::pair<uint64_t, uint32_t>> bins_; // (key, upper_bound_count)
     std::vector<Candidate> ranked_;
     std::vector<uint32_t> scratch_hashes_;

@@ -1,6 +1,8 @@
 #include "police_matcher.hpp"
 
+#ifndef GAMESUB_NO_ZLIB
 #include <zlib.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -274,11 +276,15 @@ bool DctTemplateReader::decode_packet(const uint8_t* packet, size_t size, std::v
     const size_t payload_bytes = 4 * static_cast<size_t>(blocks) + pos_bytes + q_bytes;
 
     payload_buf_.resize(payload_bytes);
+#ifdef GAMESUB_NO_ZLIB
+    return false;
+#else
     uLongf dst_len = static_cast<uLongf>(payload_bytes);
     if (::uncompress(payload_buf_.data(), &dst_len, packet + 20, static_cast<uLong>(size - 20)) != Z_OK ||
         dst_len != payload_bytes) {
         return false;
     }
+#endif
 
     const uint8_t* p = payload_buf_.data();
     const uint8_t* scales_ptr = p + 2 * static_cast<size_t>(blocks);
@@ -429,11 +435,15 @@ bool SpectralTemplateReader::decode_packet(const uint8_t* packet, size_t size, S
     const size_t expected = mask_bytes + 4u * frames;
 
     payload_buf_.resize(expected);
+#ifdef GAMESUB_NO_ZLIB
+    return false;
+#else
     uLongf dst_len = static_cast<uLongf>(expected);
     if (::uncompress(payload_buf_.data(), &dst_len, packet + 9, static_cast<uLong>(size - 9)) != Z_OK ||
         dst_len != expected) {
         return false;
     }
+#endif
 
     out_spec.samples = length;
     out_spec.frames = frames;
@@ -624,9 +634,9 @@ PoliceMatcher::WvtCheck PoliceMatcher::verify_wvt1(
     std::sort(decoys.begin(), decoys.end());
     const double floor_val = std::max(0.015, 0.5 * (decoys[1] + decoys[2]));
 
-    // Tuned for mobile mic + DualSense controller speaker + heavy engine noise
-    const double min_corr = is_short ? 0.44 : 0.14;
-    const double min_ratio = is_short ? 3.2 : 2.4;
+    // Tuned for mobile mic + speaker capture + heavy noise
+    const double min_corr = cfg_.extreme_mode ? (is_short ? 0.34 : 0.13) : (is_short ? 0.44 : 0.14);
+    const double min_ratio = cfg_.extreme_mode ? (is_short ? 2.6 : 2.15) : (is_short ? 3.2 : 2.4);
     if (best_abs < min_corr || best_abs < min_ratio * floor_val) return res;
 
     res.ok = true;
@@ -766,14 +776,181 @@ PoliceMatcher::SpfCheck PoliceMatcher::verify_spf1(
             best_shift = sh;
         }
     }
-    if (best_score < 0.21) return res;
+    const double min_spf = cfg_.extreme_mode ? 0.165 : 0.21;
+    if (best_score < min_spf) return res;
 
     const double aligned = static_cast<double>(n - best_shift * kSpfGrid) / static_cast<double>(kRate);
-    if (std::abs(aligned - pos_sec) > 0.030) return res;
+    // Radius is 0.075s; do NOT clamp aligned delta below search radius (fixes SPF1 self-rejection bug)
+    if (std::abs(aligned - pos_sec) > 0.078) return res;
 
     res.ok = true;
     res.quality = best_score;
     res.position = aligned;
+    return res;
+}
+
+namespace {
+struct BandBiquad {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    double z1 = 0, z2 = 0;
+    static BandBiquad make_hp(double sr, double fc) {
+        constexpr double q = 0.70710678;
+        const double w0 = 2.0 * 3.14159265358979323846 * fc / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double alpha = sw / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        return {(1.0 + cw) * 0.5 / a0, -(1.0 + cw) / a0, (1.0 + cw) * 0.5 / a0,
+                (-2.0 * cw) / a0, (1.0 - alpha) / a0, 0.0, 0.0};
+    }
+    static BandBiquad make_lp(double sr, double fc) {
+        constexpr double q = 0.70710678;
+        const double w0 = 2.0 * 3.14159265358979323846 * fc / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double alpha = sw / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        return {(1.0 - cw) * 0.5 / a0, (1.0 - cw) / a0, (1.0 - cw) * 0.5 / a0,
+                (-2.0 * cw) / a0, (1.0 - alpha) / a0, 0.0, 0.0};
+    }
+    inline double step(double x) noexcept {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+void compute_3band_envelopes(
+    const float* x, size_t n, int env_step,
+    std::array<std::vector<double>, 3>& out_envs) {
+    static constexpr std::array<std::pair<double, double>, 3> kBands = {{
+        {350.0, 900.0},
+        {900.0, 1800.0},
+        {1800.0, 3500.0}
+    }};
+    const size_t frames = n / static_cast<size_t>(env_step);
+    for (int b = 0; b < 3; ++b) {
+        BandBiquad hp = BandBiquad::make_hp(PoliceMatcher::kRate, kBands[b].first);
+        BandBiquad lp = BandBiquad::make_lp(PoliceMatcher::kRate, kBands[b].second);
+        out_envs[b].resize(frames);
+        for (size_t fr = 0; fr < frames; ++fr) {
+            double e = 0.0;
+            const float* p = x + fr * static_cast<size_t>(env_step);
+            for (int i = 0; i < env_step; ++i) {
+                const double y = lp.step(hp.step(static_cast<double>(p[i])));
+                e += y * y;
+            }
+            out_envs[b][fr] = std::log1p(std::sqrt(e / static_cast<double>(env_step)) * 20.0);
+        }
+    }
+}
+
+double env_ncc(const double* a, const double* b, size_t len) noexcept {
+    if (len < 6) return 0.0;
+    double ma = 0.0, mb = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        ma += a[i];
+        mb += b[i];
+    }
+    ma /= static_cast<double>(len);
+    mb /= static_cast<double>(len);
+    double num = 0.0, da = 0.0, db = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        const double va = a[i] - ma;
+        const double vb = b[i] - mb;
+        num += va * vb;
+        da += va * va;
+        db += vb * vb;
+    }
+    const double den = std::sqrt(std::max(1e-18, da * db));
+    return std::max(0.0, num / den);
+}
+} // namespace
+
+PoliceMatcher::EnvCheck PoliceMatcher::verify_band_envelope_ncc(
+    const std::vector<float>& q_filt,
+    const std::vector<float>& ref_filt,
+    double pos_sec,
+    bool extreme_mode) {
+
+    EnvCheck res;
+    const int n = static_cast<int>(q_filt.size());
+    const int ref_len = static_cast<int>(ref_filt.size());
+    if (n <= 0 || ref_len <= 0) return res;
+
+    constexpr int kEnvStep = 110; // ~10ms frames @ 11025 Hz
+    const int radius = static_cast<int>(std::llround(0.12 * kRate));
+    const int origin = static_cast<int>(std::llround(pos_sec * kRate)) - n;
+    const int first = std::max(0, -origin) + radius;
+    const int last = std::min(n, ref_len - origin) - radius;
+    const double seconds = static_cast<double>(ref_len) / kRate;
+    const bool is_short = ref_len < static_cast<int>(std::llround((1.10 + 2.0 * 0.12) * kRate));
+    const double minimum = is_short ? std::min(1.10, std::max(0.35, 0.55 * seconds)) : 1.10;
+    if (last - first < static_cast<int>(std::llround(minimum * kRate))) return res;
+
+    const int len = last - first;
+    const int r_start = origin + first;
+    const int t_start = first - radius;
+    const int t_end = last + radius;
+    if (r_start < 0 || r_start + len > ref_len || t_start < 0 || t_end > n) return res;
+
+    std::array<std::vector<double>, 3> ref_env{}, q_env{};
+    compute_3band_envelopes(ref_filt.data() + r_start, static_cast<size_t>(len), kEnvStep, ref_env);
+    compute_3band_envelopes(q_filt.data() + t_start, static_cast<size_t>(t_end - t_start), kEnvStep, q_env);
+
+    const size_t r_frames = ref_env[0].size();
+    const size_t q_frames = q_env[0].size();
+    if (r_frames < 12 || q_frames < r_frames) return res;
+
+    const int lag_frames = static_cast<int>(q_frames - r_frames);
+    const int radius_frames = radius / kEnvStep;
+
+    double best_score = -1.0;
+    int best_k = 0;
+    int best_positive_bands = 0;
+    for (int k = 0; k <= lag_frames; ++k) {
+        double sum = 0.0;
+        int pos_bands = 0;
+        for (int b = 0; b < 3; ++b) {
+            const double c = env_ncc(q_env[b].data() + k, ref_env[b].data(), r_frames);
+            sum += c;
+            if (c >= 0.28) ++pos_bands;
+        }
+        const double sc = sum / 3.0;
+        if (sc > best_score) {
+            best_score = sc;
+            best_k = k;
+            best_positive_bands = pos_bands;
+        }
+    }
+    if (best_positive_bands < 3) return res;
+
+    // Circular-shift decoy baseline
+    std::array<double, 4> decoys{};
+    constexpr std::array<double, 4> kShiftsSec = {0.23, 0.41, 0.67, 0.89};
+    std::vector<double> shifted(r_frames);
+    for (size_t di = 0; di < kShiftsSec.size(); ++di) {
+        const size_t sh = static_cast<size_t>(std::llround(kShiftsSec[di] * kRate / kEnvStep)) % r_frames;
+        double dsum = 0.0;
+        for (int b = 0; b < 3; ++b) {
+            for (size_t i = 0; i < r_frames; ++i) {
+                shifted[i] = ref_env[b][(i + sh) % r_frames];
+            }
+            dsum += env_ncc(q_env[b].data() + best_k, shifted.data(), r_frames);
+        }
+        decoys[di] = dsum / 3.0;
+    }
+    std::sort(decoys.begin(), decoys.end());
+    const double floor_val = std::max(0.05, 0.5 * (decoys[1] + decoys[2]));
+
+    const double min_corr = extreme_mode ? (is_short ? 0.60 : 0.54) : (is_short ? 0.65 : 0.58);
+    const double min_ratio = extreme_mode ? 2.6 : 2.8;
+    if (best_score < min_corr || best_score < min_ratio * floor_val) return res;
+
+    const int lag_samples = (best_k - radius_frames) * kEnvStep;
+    res.ok = true;
+    res.correlation = best_score;
+    res.position = static_cast<double>(n - lag_samples) / static_cast<double>(kRate);
+    res.decoy_floor = floor_val;
     return res;
 }
 
@@ -788,8 +965,11 @@ MatchResult PoliceMatcher::match_window(
     MatchResult best;
     if (!is_open() || count < 512) return best;
 
-    // Stage 1: TargetExtractor('combined') + raw nomination (min_votes = 5 for short/noisy clips)
-    workspace.nominate_candidates(*index_, extractor, pcm, count, 5, 0.6, 4, candidates_);
+    // Stage 1: TargetExtractor('combined') + multi-phase nomination
+    workspace.nominate_candidates(
+        *index_, extractor, pcm, count,
+        cfg_.nomin_min_votes, cfg_.nomin_fresh_sec, cfg_.nomin_max_candidates,
+        candidates_, cfg_.num_phases);
     if (candidates_.empty()) return best;
 
     filter_query_pcm(pcm, count, filtered_q_);
@@ -804,6 +984,7 @@ MatchResult PoliceMatcher::match_window(
         const std::vector<float>* ref = dct_.get(cand.track_n);
         if (!ref) continue;
 
+        uint8_t used_stage = 7;
         WvtCheck wvt = verify_wvt1(filtered_q_, *ref, cand.pos);
         if (!wvt.ok) {
             // Engine roar fallback: strip < 650 Hz on both query and reference
@@ -813,6 +994,7 @@ MatchResult PoliceMatcher::match_window(
             }
             highpass_650(ref->data(), ref->size(), ref_hp650);
             wvt = verify_wvt1(q_hp650, ref_hp650, cand.pos);
+            used_stage = 8;
         }
         if (wvt.ok) {
             const double rank = cand.score + 4.0 * wvt.correlation;
@@ -827,6 +1009,8 @@ MatchResult PoliceMatcher::match_window(
                 best.matched_hashes = cand.count;
                 best.runner_up = 0;
                 best.evidence_age = cand.age;
+                best.rarity_score = cand.score;
+                best.match_stage = used_stage;
             }
             continue;
         }
@@ -853,7 +1037,32 @@ MatchResult PoliceMatcher::match_window(
                         best.matched_hashes = cand.count;
                         best.runner_up = 0;
                         best.evidence_age = cand.age;
+                        best.rarity_score = cand.score;
+                        best.match_stage = 9;
                     }
+                    continue;
+                }
+            }
+        }
+
+        // Stage-2c: Phase-invariant 3-band envelope NCC (only when candidate also has >=6 nomination hashes)
+        if (cfg_.extreme_mode && cand.count >= 6) {
+            const EnvCheck env = verify_band_envelope_ncc(filtered_q_, *ref, cand.pos, cfg_.extreme_mode);
+            if (env.ok) {
+                const double rank = cand.score + 2.5 * env.correlation;
+                if (rank > best_rank) {
+                    best_rank = rank;
+                    best.valid = true;
+                    best.lib_index = police_lib_index;
+                    best.track_n = cand.track_n;
+                    best.offset_seconds = std::min(env.position, index_->track_duration(cand.track_n));
+                    best.capture_timestamp = end_time;
+                    best.confidence = std::min(1.0, 1.5 * env.correlation);
+                    best.matched_hashes = cand.count;
+                    best.runner_up = 0;
+                    best.evidence_age = cand.age;
+                    best.rarity_score = cand.score;
+                    best.match_stage = 10;
                 }
             }
         }

@@ -23,6 +23,15 @@ public:
 
     size_t capacity() const noexcept { return buf_.size(); }
 
+    void resize(size_t min_capacity) {
+        size_t cap = 1;
+        while (cap < min_capacity) cap <<= 1;
+        mask_ = cap - 1;
+        buf_.assign(cap, 0.0f);
+        write_idx_.store(0, std::memory_order_relaxed);
+        read_idx_.store(0, std::memory_order_relaxed);
+    }
+
     size_t available_read() const noexcept {
         const size_t w = write_idx_.load(std::memory_order_acquire);
         const size_t r = read_idx_.load(std::memory_order_relaxed);
