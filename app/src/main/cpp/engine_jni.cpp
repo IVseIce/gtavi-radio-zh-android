@@ -109,10 +109,10 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeDestroySession(
 JNIEXPORT void JNICALL
 Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeConfigure(
     JNIEnv* /*env*/, jobject /*thiz*/, jlong session_handle,
-    jdouble silence_db, jint min_votes, jdouble margin, jdouble mic_gain) {
+    jdouble silence_db, jint min_votes, jdouble margin, jdouble mic_gain, jdouble broadcast_coast) {
     if (!session_handle) return;
     reinterpret_cast<gamesub::RecognitionSession*>(session_handle)
-        ->configure(silence_db, min_votes, margin, mic_gain);
+        ->configure(silence_db, min_votes, margin, mic_gain, broadcast_coast);
 }
 
 JNIEXPORT void JNICALL

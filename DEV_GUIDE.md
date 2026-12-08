@@ -45,10 +45,10 @@
 ```powershell
 $env:JAVA_HOME = "D:\Android\jdk-17"
 $env:ANDROID_HOME = "D:\Android\sdk"
-D:\Android\gradle-8.5\bin\gradle.bat assembleDebug assembleRelease --no-daemon
+D:\Android\gradle-8.5\bin\gradle.bat assemblePhoneDebug assemblePhoneRelease assembleTvRelease --no-daemon
 
 # 注意：三星等支持应用分身 (User 95: DUAL_APP) 的设备必须带 --user 0，否则会出现双图标
-adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
+adb install -r --user 0 app/build/outputs/apk/phone/debug/app-phone-debug.apk
 ```
 
 ---

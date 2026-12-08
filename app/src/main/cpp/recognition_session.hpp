@@ -95,7 +95,8 @@ public:
     RecognitionSession(const RecognitionSession&) = delete;
     RecognitionSession& operator=(const RecognitionSession&) = delete;
 
-    void configure(double silence_db, int min_votes, double margin, double mic_gain);
+    void configure(double silence_db, int min_votes, double margin, double mic_gain,
+                   double broadcast_coast);
     void configure_advanced(int sensitivity_mode, int mic_policy);
     void reset();
 

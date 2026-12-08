@@ -1,0 +1,4 @@
+<resources>
+    <string name="tv_subtitle_app_name">GTA VI 电视字幕</string>
+    <string name="tv_subtitle_service_description">用于在电视画面上显示游戏字幕。服务不读取屏幕内容或按键。</string>
+</resources>

@@ -26,6 +26,15 @@ android {
         }
     }
 
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") { dimension = "device" }
+        create("tv") {
+            dimension = "device"
+            applicationIdSuffix = ".tv"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

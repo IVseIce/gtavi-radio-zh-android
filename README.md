@@ -30,6 +30,7 @@
 
 - **完全离线识别**：手机麦克风实时采集电视/音箱/手柄外放音频，本地 `C++20 NDK` 引擎毫秒级检索，**无需 PC 串流、无需联网、无云端 ASR 费用**。
 - **可选局域网字幕输出**：把识别后的字幕发送到同一局域网的接收端。参见[使用方式、接收协议和 HDMI 兼容范围](LAN_SUBTITLES.md)。
+- **独立电视 APK**：可接收手机字幕，也可在已适配的 Redmi G Pro 27U 上读取 HDMI 2 音频并本机识别。参见[电视端安装和机型边界](LAN_SUBTITLES.md)。
 - **四库同步覆盖 + 双域前景叠加**：
   - 内置基础库（随 APK 开箱即用）：**电台节目 (`radio`)**、**电台音乐 (`music`)**、**路人 NPC 对话 (`npc`)**；
   - 可选外部扩展包（App 内直接导入 `.zip`）：**警用电台 (`police`)**，涵盖 112 万余条警用语音变体（`durations.cache.bin` 缓存加速，二次加载约 `20–40ms` 秒开）；
@@ -114,18 +115,19 @@
 ```powershell
 $env:JAVA_HOME = "D:\Android\jdk-17"
 $env:ANDROID_HOME = "D:\Android\sdk"
-D:\Android\gradle-8.5\bin\gradle.bat assembleDebug assembleRelease --no-daemon
+D:\Android\gradle-8.5\bin\gradle.bat assemblePhoneDebug assemblePhoneRelease assembleTvRelease --no-daemon
 ```
 
 编译产物位于：
-- `app/build/outputs/apk/debug/app-debug.apk`
-- `app/build/outputs/apk/release/app-release.apk`
+- 手机调试版 `app/build/outputs/apk/phone/debug/app-phone-debug.apk`
+- 手机发布版 `app/build/outputs/apk/phone/release/app-phone-release.apk`
+- 电视发布版 `app/build/outputs/apk/tv/release/app-tv-release.apk`
 
 ### 3. 安装到手机
 
 ```powershell
 # 建议携带 --user 0，避免在支持应用分身的机型（如三星 One UI）上出现重复图标
-adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
+adb install -r --user 0 app/build/outputs/apk/phone/debug/app-phone-debug.apk
 ```
 
 如需启用**警用电台 (`police`)**，从 Releases 下载 `police_pack.zip` 拷入手机后，在 App 右上角 **设置 → 外部扩展包** 中选择该 `.zip` 导入即可。

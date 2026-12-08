@@ -45,7 +45,16 @@ data class SubtitleUiState(
     val hardwareSummaryBadge: String = ""
 )
 
-class RecognitionController(context: Context) {
+interface CaptureStreamInput {
+    fun runCaptureLoop(listener: CaptureStreamListener)
+    fun stop()
+}
+
+class RecognitionController(
+    context: Context,
+    private val captureInput: CaptureStreamInput? = null,
+    private val broadcastCoastSeconds: Double = 12.0
+) {
     private val engine = NativeEngine()
     private val captureManager = AudioCaptureManager(context.applicationContext)
     private val _uiState = MutableStateFlow(SubtitleUiState())
@@ -191,7 +200,8 @@ class RecognitionController(context: Context) {
                 settings.silenceDb.toDouble(),
                 9,
                 1.55,
-                settings.micGain.toDouble()
+                settings.micGain.toDouble(),
+                broadcastCoastSeconds
             )
             engine.nativeConfigureAdvanced(
                 sess,
@@ -225,7 +235,7 @@ class RecognitionController(context: Context) {
 
         captureThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            captureManager.runCaptureLoop(object : CaptureStreamListener {
+            val listener = object : CaptureStreamListener {
                 override fun onStreamStarted(tier: CaptureTier) {
                     activeTierBadge = "${tier.sampleRate / 1000}k·${tier.channels}ch"
                     ensureNativeSessionForStream(tier.sampleRate, tier.channels)
@@ -251,7 +261,12 @@ class RecognitionController(context: Context) {
                         statusMessage = message
                     )
                 }
-            })
+            }
+            if (captureInput != null) {
+                captureInput.runCaptureLoop(listener)
+            } else {
+                captureManager.runCaptureLoop(listener)
+            }
         }, "AudioCapture").apply { start() }
 
         workerThread = Thread({
@@ -365,7 +380,7 @@ class RecognitionController(context: Context) {
                 return
             }
             val s = currentSettings
-            engine.nativeConfigure(sess, s.silenceDb.toDouble(), 9, 1.55, s.micGain.toDouble())
+            engine.nativeConfigure(sess, s.silenceDb.toDouble(), 9, 1.55, s.micGain.toDouble(), broadcastCoastSeconds)
             engine.nativeConfigureAdvanced(sess, s.sensitivityLevel.code, s.micPolicy.code)
 
             val convPath = npcConversationsPath
@@ -567,6 +582,7 @@ class RecognitionController(context: Context) {
     fun stop() {
         running.set(false)
         captureManager.stop()
+        captureInput?.stop()
         captureThread?.interrupt()
         workerThread?.interrupt()
         runCatching { captureThread?.join(900) }

@@ -25,7 +25,8 @@ class NativeEngine {
         silenceDb: Double,
         minVotes: Int,
         margin: Double,
-        micGain: Double
+        micGain: Double,
+        broadcastCoastSeconds: Double
     )
     external fun nativeConfigureAdvanced(
         sessionHandle: Long,

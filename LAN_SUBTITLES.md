@@ -2,6 +2,20 @@
 
 安卓端仍用麦克风在本地识别。开启局域网输出后，前台运行的 App 会把已经识别的字幕文本发给指定接收端。该功能默认关闭。
 
+## 在电视上接收手机字幕
+
+1. 按 README 准备基础资源包，运行 `gradle assembleTvRelease`，在 Android TV、Google TV 或有兼容 Android 系统的显示器上安装 `app/build/outputs/apk/tv/release/app-tv-release.apk`。
+2. 打开电视端 **GTA VI 电视字幕**，选择**接收手机字幕**。进入系统无障碍设置，开启 **GTA VI 电视字幕**服务。它仅用于显示叠层，不读取屏幕内容或按键。此模式无需在电视授予录音权限。
+3. 手机和电视接入同一局域网。在手机版的**设置 → 局域网字幕输出**填入电视端显示的 IPv4。用**发送测试**检查电视桌面和 PS5 的 HDMI 画面，确认字幕在两个界面都可见后再启用。电视端可以设置透明字幕的位置和字号。
+
+电视端一次使用一个来源。选择**关闭字幕**会停止接收和渲染。局域网模式只接收私网 IPv4 的数据包，建议仅在可信网络使用。
+
+## 在 27U 上直接识别 HDMI 2
+
+同一个电视 APK 可选择**27U HDMI 2 独立识别**。开启无障碍服务并授予录音权限后，只在选中 HDMI 2 时尝试采集确认过的 HDMI 音频路由。切走时停止取音并清除字幕。识别及渲染均在电视内完成。
+
+应用对已有适配的设备标识（Xiaomi、`beekeeper`、`MiTV-MFFU1`、Android 14）提供该入口。实测设备是 Redmi G Pro 27U（XMI27B3，OS3.0.109.0.UFFMAMN）。适配依赖这台设备的 HDMI 信号源设置和音频路由。没有匹配的设备仍可尝试局域网接收。需要警用电台时，可在电视端选择**导入警用电台 ZIP**，通过固件的文件选择器导入[上游资源包](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/tag/packs-v1.0.0)。
+
 ## 在电脑上接收
 
 1. 将安卓设备和电脑接入同一局域网，查到两台设备的 IPv4 地址。
@@ -18,7 +32,7 @@
 - **Samsung Tizen**。[三星开发者文档](https://developer.samsung.com/smarttv/develop/faq/other-features.html)明确注明不支持第三方覆盖应用。
 - **LG webOS、Roku TV 等其他系统**。需要各自的接收和渲染实现，本文没有验证它们能覆盖外部 HDMI。
 
-已有一台 Redmi G Pro 27U（XMI27B3、Android 14、固件 OS3.0.109.0.UFFMAMN）的 PS5/HDMI 2 实机结果，使用另装的接收程序和无障碍叠层。这里提供的参考接收器显示独立桌面窗口。TV 端安装包、机型适配和基于 HDMI 的本机取音属于另外的集成。
+电视端叠层在 Redmi G Pro 27U 的 PS5/HDMI 2 上验证。其他电视仍需分别确认能启用无障碍服务，以及切到 HDMI 后能看见测试字幕。HDMI 本机识别还要求该输入有可用的数字音频路由。桌面参考接收器可单独使用。
 
 ## 接收协议
 

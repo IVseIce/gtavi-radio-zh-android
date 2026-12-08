@@ -224,8 +224,10 @@ void RecognitionSession::push_log(const std::string& line) {
     log_ring_.push_back(line);
 }
 
-void RecognitionSession::configure(double silence_db, int min_votes, double margin, double mic_gain) {
+void RecognitionSession::configure(double silence_db, int min_votes, double margin, double mic_gain,
+                                   double broadcast_coast) {
     bg_tracker_cfg_.silence_db = silence_db;
+    bg_tracker_cfg_.coast = broadcast_coast;
     fg_tracker_cfg_.silence_db = silence_db;
     bg_tracker_.set_config(bg_tracker_cfg_);
     fg_tracker_.set_config(fg_tracker_cfg_);
