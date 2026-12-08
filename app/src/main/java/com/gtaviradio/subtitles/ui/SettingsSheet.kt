@@ -70,6 +70,7 @@ fun SettingsSheet(
     onImportPoliceZip: () -> Unit,
     onRemovePolicePack: () -> Unit,
     onOpenDebugPanel: () -> Unit,
+    onOpenLanOutput: () -> Unit,
     onUpdate: ((SubtitleSettings) -> SubtitleSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -93,6 +94,11 @@ fun SettingsSheet(
                 color = Color.White
             )
             Spacer(Modifier.height(14.dp))
+
+            OutlinedButton(onClick = onOpenLanOutput) {
+                Text(if (settings.lanSubtitleAddress == null) "局域网字幕输出" else "局域网字幕输出（已开启）")
+            }
+            Spacer(Modifier.height(12.dp))
 
             // Language mode
             SectionLabel("显示语言")

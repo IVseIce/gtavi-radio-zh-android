@@ -20,13 +20,17 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.gtaviradio.subtitles.audio.RecognitionController
 import com.gtaviradio.subtitles.data.PolicePackImporter
 import com.gtaviradio.subtitles.data.ResourcePackInfo
 import com.gtaviradio.subtitles.data.ResourcePackManager
 import com.gtaviradio.subtitles.data.SettingsRepository
 import com.gtaviradio.subtitles.data.SubtitleSettings
+import com.gtaviradio.subtitles.network.LanSubtitleSender
 import com.gtaviradio.subtitles.ui.DebugPanelDialog
+import com.gtaviradio.subtitles.ui.LanSubtitleDialog
 import com.gtaviradio.subtitles.ui.PoliceImportState
 import com.gtaviradio.subtitles.ui.SettingsSheet
 import com.gtaviradio.subtitles.ui.SubtitleScreen
@@ -46,6 +50,7 @@ class MainActivity : ComponentActivity() {
         val packManager = ResourcePackManager(applicationContext)
         val policeImporter = PolicePackImporter(applicationContext)
         val settingsRepo = SettingsRepository(applicationContext)
+        val lanSender = LanSubtitleSender()
 
         setContent {
             val scope = rememberCoroutineScope()
@@ -55,6 +60,7 @@ class MainActivity : ComponentActivity() {
             var packs by remember { mutableStateOf<List<ResourcePackInfo>>(emptyList()) }
             var showSettings by remember { mutableStateOf(false) }
             var showDebugPanel by remember { mutableStateOf(false) }
+            var showLanOutput by remember { mutableStateOf(false) }
             var policeImportState by remember { mutableStateOf<PoliceImportState>(PoliceImportState.Idle) }
 
             val zipPickerLauncher = rememberLauncherForActivityResult(
@@ -95,6 +101,14 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(loadedSettings) {
                 loadedSettings?.let { controller.updateSettings(it) }
+            }
+
+            LaunchedEffect(settings.lanSubtitleAddress, settings.languageMode, showLanOutput) {
+                val destination = LanSubtitleSender.parseAddress(settings.lanSubtitleAddress.orEmpty())
+                if (destination == null || showLanOutput) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    lanSender.forward(destination, settings.languageMode, controller.uiState)
+                }
             }
 
             LaunchedEffect(Unit) {
@@ -176,6 +190,10 @@ class MainActivity : ComponentActivity() {
                         showSettings = false
                         showDebugPanel = true
                     },
+                    onOpenLanOutput = {
+                        showSettings = false
+                        showLanOutput = true
+                    },
                     onUpdate = { transform ->
                         scope.launch { settingsRepo.update(transform) }
                     },
@@ -187,6 +205,20 @@ class MainActivity : ComponentActivity() {
                 DebugPanelDialog(
                     onResetProbeCache = { controller.resetAudioProbeCache() },
                     onDismiss = { showDebugPanel = false }
+                )
+            }
+
+            if (showLanOutput) {
+                LanSubtitleDialog(
+                    initialAddress = settings.lanSubtitleAddress,
+                    sendTest = lanSender::sendTest,
+                    onSave = { address ->
+                        scope.launch {
+                            settingsRepo.update { it.copy(lanSubtitleAddress = address) }
+                            showLanOutput = false
+                        }
+                    },
+                    onDismiss = { showLanOutput = false }
                 )
             }
         }

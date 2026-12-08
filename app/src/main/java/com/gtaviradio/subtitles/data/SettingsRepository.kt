@@ -49,7 +49,8 @@ data class SubtitleSettings(
     val enableNpc: Boolean = true,
     val enablePolice: Boolean = false,
     val sensitivityLevel: SensitivityLevel = SensitivityLevel.EXTREME,
-    val micPolicy: MicPolicyOption = MicPolicyOption.AUTO_ADAPTIVE
+    val micPolicy: MicPolicyOption = MicPolicyOption.AUTO_ADAPTIVE,
+    val lanSubtitleAddress: String? = null
 )
 
 class SettingsRepository(private val context: Context) {
@@ -71,6 +72,7 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_POLICE = booleanPreferencesKey("enable_police")
         val SENSITIVITY_LEVEL = stringPreferencesKey("sensitivity_level")
         val MIC_POLICY = stringPreferencesKey("mic_policy")
+        val LAN_SUBTITLE_ADDRESS = stringPreferencesKey("lan_subtitle_address")
     }
 
     val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
@@ -99,7 +101,8 @@ class SettingsRepository(private val context: Context) {
             enableNpc = p[Keys.ENABLE_NPC] ?: true,
             enablePolice = p[Keys.ENABLE_POLICE] ?: false,
             sensitivityLevel = sens,
-            micPolicy = micPol
+            micPolicy = micPol,
+            lanSubtitleAddress = p[Keys.LAN_SUBTITLE_ADDRESS]
         )
     }
 
@@ -128,7 +131,8 @@ class SettingsRepository(private val context: Context) {
                 }.getOrDefault(SensitivityLevel.EXTREME),
                 micPolicy = runCatching {
                     MicPolicyOption.valueOf(p[Keys.MIC_POLICY] ?: MicPolicyOption.AUTO_ADAPTIVE.name)
-                }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE)
+                }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE),
+                lanSubtitleAddress = p[Keys.LAN_SUBTITLE_ADDRESS]
             )
             val next = transform(current)
             p[Keys.LANGUAGE_MODE] = next.languageMode.name
@@ -148,6 +152,9 @@ class SettingsRepository(private val context: Context) {
             p[Keys.ENABLE_POLICE] = next.enablePolice
             p[Keys.SENSITIVITY_LEVEL] = next.sensitivityLevel.name
             p[Keys.MIC_POLICY] = next.micPolicy.name
+            val lanAddress = next.lanSubtitleAddress
+            if (lanAddress == null) p.remove(Keys.LAN_SUBTITLE_ADDRESS)
+            else p[Keys.LAN_SUBTITLE_ADDRESS] = lanAddress
         }
     }
 }
